@@ -4,24 +4,24 @@ Gather lets organizations create and publish event pages, collect registrations,
 
 ## Feature status
 
-| Requirement                         | Status      | Implementation                                                                                                                         |
-| ----------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Organization registration and login | Complete    | Passwords hashed with PBKDF2; server-side expiring sessions; organization ownership checked on protected routes.                       |
-| Organization dashboard              | Complete    | Event totals, active events, registrations, upcoming and past events, recent signups.                                                  |
-| Create and edit events              | Complete    | Event details, dates/times, venue or online mode, contact details, capacity, registration window, categories.                          |
-| Landing page builder and preview    | Complete    | Editable content and sections, preview, section reorder by drag or buttons, accent and font choices, three templates.                  |
-| Dynamic registration form           | Complete    | Common/custom fields, required rules, choices and bounds validated in browser and server.                                              |
-| Tickets and capacity                | Complete    | Multiple ticket categories and total capacity; transaction-serialized registration prevents concurrent overbooking.                    |
-| Publish and public registration     | Complete    | Public event page; published/open/date/cancellation/capacity checks; success confirmation.                                             |
-| Participant management              | Complete    | Search and filters, answers, per-ticket counts, registration chart, filtered CSV export.                                               |
-| Platform admin                      | Complete    | Optional configured admin login, organization activation controls, event takedown.                                                     |
-| QR tickets                          | Complete    | Downloadable ticket page with a QR code pointing to the registration ticket.                                                           |
-| Media uploads                       | Complete    | Validated image uploads for event pages and private participant file uploads; owner-only private downloads.                            |
-| Extra media                         | Complete    | Event banner, logo, image gallery, and promotional video URL.                                                                          |
-| Email and account recovery          | Configured  | Resend registration confirmations, 24-hour single-use email verification, and one-hour single-use password reset links.                |
-| Abuse protection                    | Complete    | Per-IP in-memory limits protect sign-in, account recovery, uploads, and public registration, with HTTP 429 and `Retry-After`.          |
-| Event time zones                    | Complete    | Validated IANA zone controls event-local date windows and public event date display.                                                   |
-| Accessibility and appearance        | Implemented | Responsive layouts, light/dark system appearance, contrast-aware accent text, keyboard focus, semantic labels, reduced-motion support. |
+| Requirement                         | Status      | Implementation                                                                                                                                               |
+| ----------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Organization registration and login | Complete    | Passwords hashed with PBKDF2; optional logo URL or file upload at signup; server-side expiring sessions; organization ownership checked on protected routes. |
+| Organization dashboard              | Complete    | Event totals, active events, registrations, upcoming and past events, recent signups.                                                                        |
+| Create and edit events              | Complete    | Event details, dates/times, venue or online mode, contact details, capacity, registration window, categories.                                                |
+| Landing page builder and preview    | Complete    | Editable content and sections, preview, section reorder by drag or buttons, accent and font choices, three templates.                                        |
+| Dynamic registration form           | Complete    | Common/custom fields, required rules, choices and bounds validated in browser and server.                                                                    |
+| Tickets and capacity                | Complete    | Multiple ticket categories and total capacity; transaction-serialized registration prevents concurrent overbooking.                                          |
+| Publish and public registration     | Complete    | Public event page; published/open/date/cancellation/capacity checks; success confirmation.                                                                   |
+| Participant management              | Complete    | Search and filters, answers, per-ticket counts, registration chart, filtered CSV export.                                                                     |
+| Platform admin                      | Complete    | Optional configured admin login, organization activation controls, event takedown.                                                                           |
+| QR tickets                          | Complete    | Downloadable ticket page with a QR code pointing to the registration ticket.                                                                                 |
+| Media uploads                       | Complete    | Validated image uploads for event pages and private participant file uploads; owner-only private downloads.                                                  |
+| Extra media                         | Complete    | Event banner, logo, image gallery, and promotional video URL.                                                                                                |
+| Email and account recovery          | Configured  | Resend registration confirmations, 24-hour single-use email verification, and one-hour single-use password reset links.                                      |
+| Abuse protection                    | Complete    | Per-IP in-memory limits protect sign-in, account recovery, uploads, and public registration, with HTTP 429 and `Retry-After`.                                |
+| Event time zones                    | Complete    | Validated IANA zone controls event-local date windows and public event date display.                                                                         |
+| Accessibility and appearance        | Implemented | Responsive layouts, light/dark system appearance, contrast-aware accent text, keyboard focus, semantic labels, reduced-motion support.                       |
 
 No original assignment requirement is intentionally removed. Where a third-party service is optional, the app remains usable without it and reports its status.
 
@@ -149,7 +149,7 @@ SQLite and PostgreSQL foreign keys cascade event deletion to registration and up
 ## Checks
 
 - `npm run check` — JavaScript syntax and formatting checks.
-- `npm test` — starts an isolated local server and verifies verification/reset email flows, single-use tokens, time zones, organization isolation, uploads, publication, form validation, concurrent capacity enforcement, QR tickets, exports/private files, and admin moderation.
+- `npm test` — starts an isolated local server and verifies verification/reset email flows, single-use tokens, organization logo uploads, time zones, organization isolation, uploads, publication/window/expiry checks, form validation, concurrent capacity enforcement, QR tickets, per-field CSV exports/private files, and admin moderation.
 - `npm run format` — formats project source and documentation.
 
 ## Test credentials

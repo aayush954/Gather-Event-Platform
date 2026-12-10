@@ -263,6 +263,9 @@ a {
   margin-left: 0;
   margin-right: 0;
 }
+.template-editorial .event-logo {
+  margin: 0 0 14px;
+}
 .template-festival .public-hero {
   min-height: 390px;
   color: #fff !important;
@@ -422,6 +425,22 @@ a {
   display: flex;
   gap: 12px;
   align-items: center;
+}
+.org-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--line);
+}
+.event-logo {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  object-fit: cover;
+  margin: 0 auto 14px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: #fff;
 }
 .container {
   width: min(1120px, calc(100% - 40px));

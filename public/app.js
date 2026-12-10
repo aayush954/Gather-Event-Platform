@@ -56,14 +56,20 @@ app.addEventListener("change", async (event) => {
         const uploaded = await uploadEventImage(file);
         draft.images.push(uploaded.url);
       }
+      readStep();
+      renderEditor();
     } else {
       const uploaded = await uploadEventImage(files[0]);
       draft[target] = uploaded.url;
       const urlField = document.getElementById(target);
       if (urlField) urlField.value = uploaded.url;
     }
-    if (feedback)
-      feedback.innerHTML = notice("Image uploaded and ready to save.", true);
+    const updatedFeedback = document.querySelector("#editor-message");
+    if (updatedFeedback)
+      updatedFeedback.innerHTML = notice(
+        "Image uploaded and ready to save.",
+        true,
+      );
   } catch (error) {
     if (feedback) feedback.innerHTML = notice(error.message);
   }
@@ -167,7 +173,7 @@ function authPage(mode, message = "") {
     };
     return;
   }
-  app.innerHTML = `${shell()}<main class="auth-shell"><section class="card auth-card"><div class="eyebrow">ORGANIZER PORTAL</div><h1>${signup ? "Create your organization account" : "Welcome back"}</h1><p class="subtle">${signup ? "Set up your workspace and start bringing people together." : "Sign in to manage your events and registrations."}</p><div id="alert">${message ? notice(message) : ""}</div><form id="auth-form">${signup ? `${field("Organization name", "name", "text", "e.g. Northstar Collective", true)}${field("Contact email", "email", "email", "you@organization.org", true)}${field("Phone", "phone", "tel", "+1 555 010 2040", true)}${field("Logo image URL", "logo", "url", "https://…")}` : `${field("Email", "email", "email", "you@organization.org", true)}`}<div class="field"><label for="password">Password${signup ? " (10+ characters)" : ""} *</label><input id="password" name="password" type="password" minlength="${signup ? 10 : 1}" required autocomplete="${signup ? "new-password" : "current-password"}"></div>${signup ? `<div class="field"><label for="description">Organization description</label><textarea id="description" name="description" placeholder="A short introduction"></textarea></div>` : ""}<button class="btn" style="width:100%" type="submit">${signup ? "Create account" : "Sign in"}</button></form>${!signup ? `<div class="row" style="margin-top:12px"><button id="forgot-password" class="btn ghost small">Forgot password?</button><button id="resend-verification" class="btn ghost small">Resend verification</button></div>` : ""}<p class="subtle" style="text-align:center;margin:19px 0 0">${signup ? "Already have an account?" : "New to Gather?"} <button id="switch-auth" class="btn ghost small">${signup ? "Sign in" : "Create account"}</button></p><p class="subtle" style="text-align:center;margin:10px 0 0"><a href="/admin">Platform administrator sign-in</a></p></section></main>`;
+  app.innerHTML = `${shell()}<main class="auth-shell"><section class="card auth-card"><div class="eyebrow">ORGANIZER PORTAL</div><h1>${signup ? "Create your organization account" : "Welcome back"}</h1><p class="subtle">${signup ? "Set up your workspace and start bringing people together." : "Sign in to manage your events and registrations."}</p><div id="alert">${message ? notice(message) : ""}</div><form id="auth-form">${signup ? `${field("Organization name", "name", "text", "e.g. Northstar Collective", true)}${field("Contact email", "email", "email", "you@organization.org", true)}${field("Phone", "phone", "tel", "+1 555 010 2040", true)}${field("Logo image URL", "logo", "url", "https://…")}<div class="field"><label for="logo-file">Or upload organization logo</label><input id="logo-file" name="logoFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif"><span class="hint">Optional image, 2 MB or less.</span></div>` : `${field("Email", "email", "email", "you@organization.org", true)}`}<div class="field"><label for="password">Password${signup ? " (10+ characters)" : ""} *</label><input id="password" name="password" type="password" minlength="${signup ? 10 : 1}" required autocomplete="${signup ? "new-password" : "current-password"}"></div>${signup ? `<div class="field"><label for="description">Organization description</label><textarea id="description" name="description" placeholder="A short introduction"></textarea></div>` : ""}<button class="btn" style="width:100%" type="submit">${signup ? "Create account" : "Sign in"}</button></form>${!signup ? `<div class="row" style="margin-top:12px"><button id="forgot-password" class="btn ghost small">Forgot password?</button><button id="resend-verification" class="btn ghost small">Resend verification</button></div>` : ""}<p class="subtle" style="text-align:center;margin:19px 0 0">${signup ? "Already have an account?" : "New to Gather?"} <button id="switch-auth" class="btn ghost small">${signup ? "Sign in" : "Create account"}</button></p><p class="subtle" style="text-align:center;margin:10px 0 0"><a href="/admin">Platform administrator sign-in</a></p></section></main>`;
   document.querySelector("#switch-auth").onclick = () =>
     authPage(signup ? "login" : "signup");
   if (!signup) {
@@ -190,7 +196,17 @@ function authPage(mode, message = "") {
     e.preventDefault();
     const f = new FormData(e.currentTarget),
       data = Object.fromEntries(f.entries());
+    delete data.logoFile;
     try {
+      if (signup) {
+        const logoFile = document.querySelector("#logo-file")?.files?.[0];
+        if (logoFile) {
+          if (logoFile.size > 2 * 1024 * 1024)
+            throw Error("Organization logo must be 2 MB or smaller.");
+          data.logoData = await readFileData(logoFile);
+          data.logoName = logoFile.name;
+        }
+      }
       const result = await post(
         `/api/auth/${signup ? "signup" : "login"}`,
         data,
@@ -245,7 +261,7 @@ async function dashboard() {
         : `<div class="empty"><strong>No ${title.toLowerCase()} yet</strong>${title === "Upcoming events" ? "Create an event and start planning registrations." : "Past events will stay available for your records."}</div>`;
       return `<section class="card panel"><h2>${title}</h2>${content}</section>`;
     };
-    app.innerHTML = `${shell(`<span class="subtle">${esc(data.user.name)}</span><button id="logout" class="btn ghost small">Sign out</button>`)}<main class="container"><div class="row mobile-stack"><div><div class="eyebrow">YOUR WORKSPACE</div><h1 class="title">Good to see you, ${esc(data.user.name.split(" ")[0])}</h1><p class="subtle">A clear view of what’s happening across your events.</p></div><button class="btn" id="create-event">＋ Create an event</button></div><div class="grid stats"><div class="card stat"><div><div class="stat-label">Total events</div><div class="stat-note">All events in your workspace</div></div><div class="stat-value">${data.stats.events}</div></div><div class="card stat"><div><div class="stat-label">Active events</div><div class="stat-note">Published and upcoming</div></div><div class="stat-value">${data.stats.active}</div></div><div class="card stat"><div><div class="stat-label">Registrations</div><div class="stat-note">Across all your events</div></div><div class="stat-value">${data.stats.registrations}</div></div></div><div class="grid split">${eventList("Upcoming events", data.upcoming)}${eventList("Past events", data.past)}</div><section class="card panel" style="margin-top:18px"><h2>Recent registrations</h2>${data.recent.length ? data.recent.map((registration) => `<div class="event-row"><div><div class="event-name">${esc(registration.participant_name)}</div><div class="event-meta">${esc(registration.event_name)} · ${esc(registration.ticket_name)}</div></div><span class="badge">${fmtDate(registration.created_at?.slice(0, 10))}</span></div>`).join("") : `<div class="empty"><strong>No registrations yet</strong>New participants will appear here.</div>`}</section></main>`;
+    app.innerHTML = `${shell(`${data.user.logo ? `<img class="org-avatar" src="${esc(data.user.logo)}" alt="${esc(data.user.name)} logo">` : ""}<span class="subtle">${esc(data.user.name)}</span><button id="logout" class="btn ghost small">Sign out</button>`)}<main class="container"><div class="row mobile-stack"><div><div class="eyebrow">YOUR WORKSPACE</div><h1 class="title">Good to see you, ${esc(data.user.name.split(" ")[0])}</h1><p class="subtle">${esc(data.user.description || "A clear view of what’s happening across your events.")}</p></div><button class="btn" id="create-event">＋ Create an event</button></div><div class="grid stats"><div class="card stat"><div><div class="stat-label">Total events</div><div class="stat-note">All events in your workspace</div></div><div class="stat-value">${data.stats.events}</div></div><div class="card stat"><div><div class="stat-label">Active events</div><div class="stat-note">Published and upcoming</div></div><div class="stat-value">${data.stats.active}</div></div><div class="card stat"><div><div class="stat-label">Registrations</div><div class="stat-note">Across all your events</div></div><div class="stat-value">${data.stats.registrations}</div></div></div><div class="grid split">${eventList("Upcoming events", data.upcoming)}${eventList("Past events", data.past)}</div><section class="card panel" style="margin-top:18px"><h2>Recent registrations</h2>${data.recent.length ? data.recent.map((registration) => `<div class="event-row"><div><div class="event-name">${esc(registration.participant_name)}</div><div class="event-meta">${esc(registration.event_name)} · ${esc(registration.ticket_name)}</div></div><span class="badge">${fmtDate(registration.created_at?.slice(0, 10))}</span></div>`).join("") : `<div class="empty"><strong>No registrations yet</strong>New participants will appear here.</div>`}</section></main>`;
     document.querySelector("#create-event").onclick = () => editor();
     document
       .querySelectorAll("[data-edit]")
@@ -368,13 +384,16 @@ function renderEditor() {
   document.querySelectorAll("[data-step]").forEach(
     (x) =>
       (x.onclick = () => {
-        readStep();
-        step = Number(x.dataset.step);
-        renderEditor();
+        const targetStep = Number(x.dataset.step);
+        if (targetStep <= step || readStep()) {
+          if (targetStep <= step) readStep({ silent: true });
+          step = targetStep;
+          renderEditor();
+        }
       }),
   );
   document.querySelector("#prev-step").onclick = () => {
-    readStep();
+    readStep({ silent: true });
     step = Math.max(0, step - 1);
     renderEditor();
   };
@@ -393,8 +412,13 @@ function renderEditor() {
 }
 function renderStepContent() {
   const c = document.querySelector("#editor-content");
-  if (step === 0)
+  if (step === 0) {
     c.innerHTML = `<h2 class="editor-title">Event details</h2><p class="subtle">These details introduce visitors to your event.</p><div class="form-grid">${field("Event name", "name", "text", "e.g. Design Futures Summit", true, draft.name)}${field("Category", "category", "text", "Technology, arts, community…", false, draft.category)}${field("Event date", "eventDate", "date", "", true, draft.eventDate)}${field("Start time", "startTime", "time", "", false, draft.startTime)}${field("End time", "endTime", "time", "", false, draft.endTime)}${field("Event time zone (IANA)", "timeZone", "text", "Asia/Kolkata", true, draft.timeZone || "UTC")}<div class="field"><label for="mode">Event format</label><select id="mode"><option value="offline" ${draft.mode === "offline" ? "selected" : ""}>In person</option><option value="online" ${draft.mode === "online" ? "selected" : ""}>Online</option></select></div>${field(draft.mode === "online" ? "Meeting link" : "Venue or location", "venue", "text", "Add location or link", false, draft.venue)}${field("Organizer name", "organizer", "text", "Your team or organization", false, draft.organizer)}${field("Contact email", "contactEmail", "email", "events@example.org", false, draft.contactEmail)}${field("Event logo image URL", "logo", "url", "https://…", false, draft.logo)}<div class="field"><label for="logo-file">Upload event logo</label><input id="logo-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-upload-target="logo"></div>${field("Promotional video URL", "videoUrl", "url", "https://…", false, draft.videoUrl)}<div class="field span2"><label for="description">Event description *</label><textarea id="description" required placeholder="What will participants experience?">${esc(draft.description)}</textarea></div></div>`;
+    document.querySelector("#mode").onchange = () => {
+      readStep({ silent: true });
+      renderEditor();
+    };
+  }
   if (step === 1) {
     c.innerHTML = `<h2 class="editor-title">Build your landing page</h2><p class="subtle">Edit the template, choose sections, and preview exactly what visitors will see.</p><div class="form-grid">${field("Page heading", "page-heading", "text", "Make it memorable", false, draft.page.heading || draft.name)}${field("Accent color", "page-color", "color", "", false, draft.page.color || "#3759d7")}<div class="field"><label for="page-font">Heading font</label><select id="page-font"><option value="Manrope" ${(draft.page.font || "Manrope") === "Manrope" ? "selected" : ""}>Manrope</option><option value="DM Sans" ${draft.page.font === "DM Sans" ? "selected" : ""}>DM Sans</option><option value="Georgia" ${draft.page.font === "Georgia" ? "selected" : ""}>Georgia</option></select></div><div class="field span2"><label for="page-description">Page introduction</label><textarea id="page-description" placeholder="A short invitation">${esc(draft.page.description || draft.description)}</textarea></div><div class="field span2"><label for="page-highlights">Highlights (one per line)</label><textarea id="page-highlights">${esc(draft.page.highlights || "")}</textarea></div>${field("Banner image URL", "banner", "url", "https://…", false, draft.banner)}<div class="field"><label for="banner-file">Upload banner</label><input id="banner-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-upload-target="banner"></div><div class="field span2"><label for="images-files">Additional event images</label><input id="images-files" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple data-upload-target="images"><div class="hint">Up to 12 images. Each image must be 2 MB or less.</div></div>${(draft.images || []).map((src) => `<div class="field"><img src="${esc(src)}" alt="Event image preview" style="width:100%;height:110px;object-fit:cover;border-radius:8px"><button type="button" class="btn danger small" data-remove-image="${esc(src)}">Remove</button></div>`).join("")}</div><hr class="divider"><div class="field"><label for="page-template">Choose a page style</label><select id="page-template"><option value="classic" ${(draft.page.template || "classic") === "classic" ? "selected" : ""}>Classic</option><option value="editorial" ${draft.page.template === "editorial" ? "selected" : ""}>Editorial</option><option value="festival" ${draft.page.template === "festival" ? "selected" : ""}>Festival</option></select></div><hr class="divider"><h3>Page sections</h3><p class="subtle">Turn sections on or off and arrange them with the arrow controls.</p><div id="sections">${draft.page.sections.map((s, i) => `<div class="list-item" data-section="${i}" draggable="true"><input type="checkbox" ${s.enabled === false ? "" : "checked"} aria-label="Show ${esc(s.title)}"><div class="grow"><input data-section-title="${i}" value="${esc(s.title)}" aria-label="Section title"><textarea data-section-content placeholder="Add content for ${esc(s.title)}" style="width:100%;margin-top:7px;min-height:52px">${esc(s.content || "")}</textarea></div><div class="section-controls"><button class="icon-btn" data-up="${i}" aria-label="Move up">↑</button><button class="icon-btn" data-down="${i}" aria-label="Move down">↓</button><button class="btn danger small" data-remove-section="${i}">Remove</button></div></div>`).join("")}</div><button id="add-section" class="btn secondary small">＋ Add section</button>`;
     document
@@ -466,6 +490,13 @@ function renderStepContent() {
       });
       renderEditor();
     };
+    document.querySelectorAll("[data-field-type]").forEach(
+      (select) =>
+        (select.onchange = () => {
+          readStep({ silent: true });
+          renderEditor();
+        }),
+    );
     document.querySelectorAll("[data-remove-field]").forEach(
       (b) =>
         (b.onclick = () => {
@@ -492,8 +523,9 @@ function renderStepContent() {
     );
   }
   if (step === 4) {
-    readStep();
+    readStep({ silent: true });
     const color = esc(draft.page.color || "#3759d7");
+    const previewSlug = draft.slug || slugify(draft.name) || "your-event";
     const previewBackground = draft.banner
       ? `linear-gradient(#1c264c88,#1c264c88),url('${esc(draft.banner)}') center/cover`
       : draft.page.template === "festival"
@@ -501,7 +533,7 @@ function renderStepContent() {
         : draft.page.template === "editorial"
           ? "linear-gradient(100deg,#263d7c,#7082c4)"
           : color;
-    c.innerHTML = `<div class="row"><div><h2 class="editor-title">Preview your event page</h2><p class="subtle">Your public link will be <code>/event/${esc(slugify(draft.name) || "your-event")}</code></p></div><span class="badge">${draft.published ? "Currently published" : "Draft preview"}</span></div><div class="preview template-${esc(draft.page.template || "classic")}" style="--brand:${color};--event-font:'${esc(draft.page.font || "Manrope")}';--hero-ink:${draft.banner ? "#fff" : contrastInk(color)};--brand-action:${color};--brand-action-text:${contrastInk(color)};--brand-action-hover:${color}"><div class="preview-hero" style="background:${previewBackground};color:var(--hero-ink)"><h1>${esc(draft.page.heading || draft.name || "Your event title")}</h1><p>${esc(draft.page.description || draft.description || "Your event description will appear here.")}</p><span class="badge">${fmtDate(draft.eventDate)} · ${esc(draft.startTime || "Time to be announced")}</span></div><div class="preview-body">${(
+    c.innerHTML = `<div class="row"><div><h2 class="editor-title">Preview your event page</h2><p class="subtle">Your public link will be <code>/event/${esc(previewSlug)}</code></p></div><span class="badge">${draft.published ? "Currently published" : "Draft preview"}</span></div><div class="preview template-${esc(draft.page.template || "classic")}" style="--brand:${color};--event-font:'${esc(draft.page.font || "Manrope")}';--hero-ink:${draft.banner ? "#fff" : contrastInk(color)};--brand-action:${color};--brand-action-text:${contrastInk(color)};--brand-action-hover:${color}"><div class="preview-hero" style="background:${previewBackground};color:var(--hero-ink)">${draft.logo ? `<img class="event-logo" src="${esc(draft.logo)}" alt="Event logo">` : ""}<h1>${esc(draft.page.heading || draft.name || "Your event title")}</h1><p>${esc(draft.page.description || draft.description || "Your event description will appear here.")}</p><span class="badge">${fmtDate(draft.eventDate)} · ${esc(draft.startTime || "Time to be announced")} (${esc(draft.timeZone || "UTC")}) · ${esc(draft.mode === "online" ? "Online" : draft.venue || "Venue TBA")}</span></div><div class="preview-body">${draft.page.highlights ? `<section class="preview-section"><h3>Event highlights</h3><p class="subtle" style="white-space:pre-line">${esc(draft.page.highlights)}</p></section>` : ""}${(
       draft.page.sections || []
     )
       .filter((s) => s.enabled !== false)
@@ -511,10 +543,13 @@ function renderStepContent() {
       )
       .join(
         "",
-      )}<section class="preview-section"><h3>Register for this event</h3><p>${draft.tickets.map((t) => `${esc(t.name)} (${Number(t.capacity) || "unlimited"} seats)`).join(" · ")}</p><p class="subtle">${draft.form.length} registration fields configured</p></section></div></div>`;
+      )}${draft.videoUrl || (draft.images || []).length ? `<section class="preview-section"><h3>Media</h3>${draft.videoUrl ? `<p class="subtle">Promotional video: ${esc(draft.videoUrl)}</p>` : ""}${(draft.images || []).length ? `<div class="event-gallery">${draft.images.map((src, index) => `<img src="${esc(src)}" alt="Preview gallery image ${index + 1}">`).join("")}</div>` : ""}</section>` : ""}<section class="preview-section"><h3>Register for this event</h3><p>${draft.tickets.map((t) => `${esc(t.name)} (${Number(t.capacity) || "unlimited"} seats)`).join(" · ")}</p><p class="subtle">${draft.form.length} registration fields configured</p></section></div></div>`;
   }
 }
 function fieldEditor(f, i) {
+  const showLength = ["text", "textarea"].includes(f.type);
+  const showBounds = f.type === "number";
+  const showOptions = ["select", "radio", "checkbox"].includes(f.type);
   return `<div class="list-item field-editor"><div class="grow form-grid" style="width:100%;gap:8px"><input data-field-label="${i}" value="${esc(f.label)}" aria-label="Field label"><select data-field-type="${i}" aria-label="Field type">${[
     ["text", "Short text"],
     ["textarea", "Long text"],
@@ -533,7 +568,7 @@ function fieldEditor(f, i) {
     )
     .join(
       "",
-    )}</select><label style="font-size:12px"><input type="checkbox" data-field-required="${i}" ${f.required ? "checked" : ""}> Required</label><input data-field-minlength="${i}" type="number" min="0" value="${f.minLength ?? ""}" placeholder="Min length" aria-label="Minimum length"><input data-field-maxlength="${i}" type="number" min="0" value="${f.maxLength ?? ""}" placeholder="Max length" aria-label="Maximum length"><input data-field-min="${i}" type="number" value="${f.min ?? ""}" placeholder="Min value" aria-label="Minimum value"><input data-field-max="${i}" type="number" value="${f.max ?? ""}" placeholder="Max value" aria-label="Maximum value"><input class="span2" data-field-options="${i}" value="${esc((f.options || []).join(", "))}" placeholder="Options separated by commas (select, radio, checkbox)"></div><button class="btn danger small" data-remove-field="${i}">Remove</button></div>`;
+    )}</select><label style="font-size:12px"><input type="checkbox" data-field-required="${i}" ${f.required ? "checked" : ""}> Required</label>${showLength ? `<input data-field-minlength="${i}" type="number" min="0" value="${f.minLength ?? ""}" placeholder="Min length" aria-label="Minimum length"><input data-field-maxlength="${i}" type="number" min="0" value="${f.maxLength ?? ""}" placeholder="Max length" aria-label="Maximum length">` : ""}${showBounds ? `<input data-field-min="${i}" type="number" value="${f.min ?? ""}" placeholder="Min value" aria-label="Minimum value"><input data-field-max="${i}" type="number" value="${f.max ?? ""}" placeholder="Max value" aria-label="Maximum value">` : ""}${showOptions ? `<input class="span2" data-field-options="${i}" value="${esc((f.options || []).join(", "))}" placeholder="Options separated by commas (e.g. Option 1, Option 2)">` : ""}</div><button class="btn danger small" data-remove-field="${i}">Remove</button></div>`;
 }
 function moveSection(i, d) {
   readStep();
@@ -545,7 +580,11 @@ function moveSection(i, d) {
   ];
   renderEditor();
 }
-function readStep() {
+function showEditorError(message) {
+  const feedback = document.querySelector("#editor-message");
+  if (feedback) feedback.innerHTML = notice(message);
+}
+function readStep({ silent = false } = {}) {
   if (step === 0) {
     [
       "name",
@@ -565,7 +604,18 @@ function readStep() {
     });
     draft.mode = document.querySelector("#mode")?.value || draft.mode;
     draft.description = document.querySelector("#description")?.value || "";
-    if (!draft.name || !draft.eventDate) {
+    if (!draft.name.trim() || !draft.eventDate) {
+      if (!silent)
+        showEditorError("Enter an event name and event date to continue.");
+      return false;
+    }
+    if (!draft.description.trim()) {
+      if (!silent)
+        showEditorError("Add an event description before continuing.");
+      return false;
+    }
+    if (draft.startTime && draft.endTime && draft.endTime <= draft.startTime) {
+      if (!silent) showEditorError("End time must be later than start time.");
       return false;
     }
   }
@@ -656,10 +706,11 @@ function slugify(s) {
     .replace(/^-|-$/g, "");
 }
 async function save(publish) {
-  readStep();
-  if (!draft.name || !draft.eventDate)
-    return alert("Add an event name and date before saving.");
-  if (!draft.tickets.length) return alert("Add at least one ticket category.");
+  readStep({ silent: true });
+  if (!draft.name.trim() || !draft.eventDate)
+    return showEditorError("Add an event name and date before saving.");
+  if (!draft.tickets.length)
+    return showEditorError("Add at least one ticket category.");
   try {
     const result = editingId
       ? await put(`/api/events/${editingId}`, draft)
@@ -669,7 +720,7 @@ async function save(publish) {
       await api(`/api/events/${editingId}/publish`, { method: "POST" });
     dashboard();
   } catch (e) {
-    alert(e.message);
+    showEditorError(e.message);
   }
 }
 
@@ -690,20 +741,38 @@ async function eventManager(id) {
         };
       }),
       maxDaily = Math.max(1, ...daily.map((day) => day.count));
-    app.innerHTML = `${shell(`<button class="btn ghost small" id="back-dashboard">← Dashboard</button>`)}<main class="container"><div class="row mobile-stack"><div><div class="eyebrow">EVENT MANAGEMENT</div><h1 class="title">${esc(e.name)}</h1><p class="subtle">${fmtDate(e.eventDate)} · <a href="/event/${esc(e.slug)}" target="_blank" rel="noopener">Open public page ↗</a></p>${e.cancelled ? '<span class="badge closed">Cancelled</span>' : ""}</div><div class="action-group"><button class="btn secondary" id="edit-event" ${e.cancelled ? "disabled" : ""}>Edit event</button><button class="btn ${e.published ? "danger" : "secondary"}" id="publish-toggle" ${e.cancelled ? "disabled" : ""}>${e.published ? "Unpublish" : "Publish"}</button><button class="btn ${e.registrationsOpen ? "danger" : "secondary"}" id="close-toggle" ${e.cancelled ? "disabled" : ""}>${e.registrationsOpen ? "Close registrations" : "Reopen registrations"}</button><button class="btn danger small" id="cancel-event" ${e.cancelled ? "disabled" : ""}>Cancel event</button></div></div><div class="grid stats"><div class="card stat"><div class="stat-label">Total registrations</div><div class="stat-value">${allRows.length}</div></div><div class="card stat"><div class="stat-label">Event seats remaining</div><div class="stat-value">${e.remaining === null ? "∞" : e.remaining}</div></div><div class="card stat"><div class="stat-label">Publication</div><div class="stat-value stat-status">${e.cancelled ? "Cancelled" : e.published ? "Published" : "Draft"}</div></div></div><div class="grid split"><section class="card panel"><h2>Registrations over time</h2><div class="chart" role="img" aria-label="Daily registrations for the past seven days">${daily.map((day) => `<div class="chart-column"><span class="chart-count">${day.count}</span><div class="chart-bar" style="height:${Math.max(day.count ? 8 : 2, (day.count / maxDaily) * 100)}%"></div><span class="chart-label">${day.label}</span></div>`).join("")}</div></section><section class="card panel"><h2>Tickets</h2>${e.tickets.map((ticket) => `<div class="event-row"><span class="event-name">${esc(ticket.name)}</span><span>${allRows.filter((row) => row.ticket_name === ticket.name).length} registered · ${ticket.remaining === null ? "unlimited" : `${ticket.remaining} remaining`}</span></div>`).join("")}</section></div><section class="card panel" style="margin-top:18px"><div class="row"><div><h2>Participants</h2><p class="subtle">Search, filter, review saved answers, and export the filtered list.</p></div><a id="export-csv" class="btn secondary small" href="/api/events/${id}/export">Export filtered CSV</a></div><div class="filters"><input id="filter-q" placeholder="Search name, email, phone"><select id="filter-ticket"><option value="">All ticket categories</option>${e.tickets.map((ticket) => `<option value="${esc(ticket.name)}">${esc(ticket.name)}</option>`).join("")}</select><input id="filter-from" type="date" aria-label="Registered from"><input id="filter-to" type="date" aria-label="Registered to"><button class="btn small" id="apply-filter">Apply filters</button></div><div id="participants"></div></section><div style="text-align:right;margin-top:18px"><button class="btn danger small" id="delete-event">Delete event and participant data</button></div></main>`;
+    app.innerHTML = `${shell(`<button class="btn ghost small" id="back-dashboard">← Dashboard</button>`)}<main class="container"><div class="row mobile-stack"><div><div class="eyebrow">EVENT MANAGEMENT</div><h1 class="title">${esc(e.name)}</h1><p class="subtle">${fmtDate(e.eventDate)} · ${e.published && !e.cancelled ? `<a href="/event/${esc(e.slug)}" target="_blank" rel="noopener">Open public page ↗</a>` : `<span>Public URL: <code>/event/${esc(e.slug)}</code> (${e.cancelled ? "cancelled" : "publish to make live"})</span>`}</p>${e.cancelled ? '<span class="badge closed">Cancelled</span>' : ""}</div><div class="action-group"><button class="btn secondary" id="edit-event" ${e.cancelled ? "disabled" : ""}>Edit event</button><button class="btn ${e.published ? "danger" : "secondary"}" id="publish-toggle" ${e.cancelled ? "disabled" : ""}>${e.published ? "Unpublish" : "Publish"}</button><button class="btn ${e.registrationsOpen ? "danger" : "secondary"}" id="close-toggle" ${e.cancelled ? "disabled" : ""}>${e.registrationsOpen ? "Close registrations" : "Reopen registrations"}</button><button class="btn danger small" id="cancel-event" ${e.cancelled ? "disabled" : ""}>Cancel event</button></div></div><div id="manager-message" aria-live="polite"></div><div class="grid stats"><div class="card stat"><div class="stat-label">Total registrations</div><div class="stat-value">${allRows.length}</div></div><div class="card stat"><div class="stat-label">Event seats remaining</div><div class="stat-value">${e.remaining === null ? "∞" : e.remaining}</div></div><div class="card stat"><div class="stat-label">Publication</div><div class="stat-value stat-status">${e.cancelled ? "Cancelled" : e.published ? "Published" : "Draft"}</div></div></div><div class="grid split"><section class="card panel"><h2>Registrations over time</h2><div class="chart" role="img" aria-label="Daily registrations for the past seven days">${daily.map((day) => `<div class="chart-column"><span class="chart-count">${day.count}</span><div class="chart-bar" style="height:${Math.max(day.count ? 8 : 2, (day.count / maxDaily) * 100)}%"></div><span class="chart-label">${day.label}</span></div>`).join("")}</div></section><section class="card panel"><h2>Tickets</h2>${e.tickets.map((ticket) => `<div class="event-row"><span class="event-name">${esc(ticket.name)}</span><span>${allRows.filter((row) => row.ticket_name === ticket.name).length} registered · ${ticket.remaining === null ? "unlimited" : `${ticket.remaining} remaining`}</span></div>`).join("")}</section></div><section class="card panel" style="margin-top:18px"><div class="row"><div><h2>Participants</h2><p class="subtle">Search, filter, review saved answers, and export the filtered list.</p></div><a id="export-csv" class="btn secondary small" href="/api/events/${id}/export">Export filtered CSV</a></div><div class="filters"><input id="filter-q" placeholder="Search name, email, phone"><select id="filter-ticket"><option value="">All ticket categories</option>${e.tickets.map((ticket) => `<option value="${esc(ticket.name)}">${esc(ticket.name)}</option>`).join("")}</select><input id="filter-from" type="date" aria-label="Registered from"><input id="filter-to" type="date" aria-label="Registered to"><button class="btn small" id="apply-filter">Apply filters</button></div><div id="participants"></div></section><div style="text-align:right;margin-top:18px"><button class="btn danger small" id="delete-event">Delete event and participant data</button></div></main>`;
+    const showManagerError = (err) => {
+      const box = document.querySelector("#manager-message");
+      if (box) box.innerHTML = notice(err.message);
+    };
     document.querySelector("#back-dashboard").onclick = dashboard;
     document.querySelector("#edit-event").onclick = () => editor(id);
     document.querySelector("#publish-toggle").onclick = async () => {
-      await api(`/api/events/${id}/${e.published ? "unpublish" : "publish"}`, {
-        method: "POST",
-      });
-      eventManager(id);
+      try {
+        await api(
+          `/api/events/${id}/${e.published ? "unpublish" : "publish"}`,
+          {
+            method: "POST",
+          },
+        );
+        eventManager(id);
+      } catch (err) {
+        showManagerError(err);
+      }
     };
     document.querySelector("#close-toggle").onclick = async () => {
-      await api(`/api/events/${id}/${e.registrationsOpen ? "close" : "open"}`, {
-        method: "POST",
-      });
-      eventManager(id);
+      try {
+        await api(
+          `/api/events/${id}/${e.registrationsOpen ? "close" : "open"}`,
+          {
+            method: "POST",
+          },
+        );
+        eventManager(id);
+      } catch (err) {
+        showManagerError(err);
+      }
     };
     document.querySelector("#cancel-event").onclick = async () => {
       if (
@@ -711,8 +780,12 @@ async function eventManager(id) {
           "Cancel this event and close registrations? Existing participant records will be retained.",
         )
       ) {
-        await post(`/api/events/${id}/cancel`, {});
-        eventManager(id);
+        try {
+          await post(`/api/events/${id}/cancel`, {});
+          eventManager(id);
+        } catch (err) {
+          showManagerError(err);
+        }
       }
     };
     document.querySelector("#delete-event").onclick = async () => {
@@ -721,8 +794,12 @@ async function eventManager(id) {
           "Permanently delete this event and all participant records? This cannot be undone.",
         )
       ) {
-        await api(`/api/events/${id}`, { method: "DELETE" });
-        dashboard();
+        try {
+          await api(`/api/events/${id}`, { method: "DELETE" });
+          dashboard();
+        } catch (err) {
+          showManagerError(err);
+        }
       }
     };
     const fieldLabels = new Map(
@@ -774,13 +851,18 @@ async function publicPage(slug) {
       availableTickets = (e.tickets || []).filter(
         (ticket) => ticket.remaining === null || ticket.remaining > 0,
       ),
-      close =
-        !e.registrationsOpen ||
-        e.remaining === 0 ||
-        e.eventDate < today ||
-        (e.registrationStart && e.registrationStart > today) ||
-        (e.registrationEnd && e.registrationEnd < today) ||
-        !availableTickets.length,
+      closeReason = !e.registrationsOpen
+        ? "Registration is closed by the organizer."
+        : e.eventDate < today
+          ? "This event has already taken place."
+          : e.registrationStart && e.registrationStart > today
+            ? `Registration opens on ${fmtDate(e.registrationStart)}.`
+            : e.registrationEnd && e.registrationEnd < today
+              ? `Registration closed on ${fmtDate(e.registrationEnd)}.`
+              : e.remaining === 0 || !availableTickets.length
+                ? "All seats for this event are filled."
+                : "",
+      close = Boolean(closeReason),
       accent = /^#[0-9a-f]{6}$/i.test(page.color || "")
         ? page.color
         : "#3759d7",
@@ -794,7 +876,7 @@ async function publicPage(slug) {
           : page.template === "editorial"
             ? "linear-gradient(100deg,#263d7c,#7082c4)"
             : "none";
-    app.innerHTML = `<div class="public-wrap template-${esc(page.template || "classic")}" style="--hero-ink:${e.banner ? "#fff" : contrastInk(accent)};--event-font:'${font}';--brand:${accent};--brand-action:${accent};--brand-action-text:${contrastInk(accent)};--brand-action-hover:${accent}"><header class="topbar">${brand}<span class="subtle">${esc(e.category)}</span></header><section class="public-hero" style="background-color:${accent};background-image:${heroImage}"><div class="eyebrow">${esc(e.category || "EVENT")}</div><h1>${esc(page.heading || e.name)}</h1><p>${esc(page.description || e.description)}</p><span class="badge">${fmtDate(e.eventDate, e.timeZone)}${e.startTime ? ` · ${esc(e.startTime)}` : ""} (${esc(e.timeZone || "UTC")}) · ${esc(e.mode === "online" ? "Online" : e.venue)}</span></section>${page.highlights ? `<div class="public-content highlights"><div class="card panel"><div class="eyebrow">EVENT HIGHLIGHTS</div><p style="white-space:pre-line;margin-bottom:0">${esc(page.highlights)}</p></div></div>` : ""}<div class="public-content"><div>${sections
+    app.innerHTML = `<div class="public-wrap template-${esc(page.template || "classic")}" style="--hero-ink:${e.banner ? "#fff" : contrastInk(accent)};--event-font:'${font}';--brand:${accent};--brand-action:${accent};--brand-action-text:${contrastInk(accent)};--brand-action-hover:${accent}"><header class="topbar">${brand}<span class="subtle">${esc(e.category)}</span></header><section class="public-hero" style="background-color:${accent};background-image:${heroImage}">${e.logo ? `<img class="event-logo" src="${esc(e.logo)}" alt="${esc(e.name)} logo">` : ""}<div class="eyebrow">${esc(e.category || "EVENT")}</div><h1>${esc(page.heading || e.name)}</h1><p>${esc(page.description || e.description)}</p><span class="badge">${fmtDate(e.eventDate, e.timeZone)}${e.startTime ? ` · ${esc(e.startTime)}` : ""} (${esc(e.timeZone || "UTC")}) · ${esc(e.mode === "online" ? "Online" : e.venue)}</span></section>${page.highlights ? `<div class="public-content highlights"><div class="card panel"><div class="eyebrow">EVENT HIGHLIGHTS</div><p style="white-space:pre-line;margin-bottom:0">${esc(page.highlights)}</p></div></div>` : ""}<div class="public-content"><div>${sections
       .filter((section) => section.enabled !== false)
       .map(
         (section) =>
@@ -802,7 +884,7 @@ async function publicPage(slug) {
       )
       .join(
         "",
-      )}<section class="public-section"><h2>Event details</h2><p class="subtle">Hosted by ${esc(e.organizer || "Event organizer")}. ${esc(e.mode === "online" ? "Online event" : `At ${e.venue || "venue to be announced"}`)}.</p>${e.videoUrl ? `<p><a href="${esc(e.videoUrl)}" target="_blank" rel="noopener noreferrer">Watch the event preview ↗</a></p>` : ""}${(e.images || []).length ? `<div class="event-gallery">${e.images.map((src, index) => `<img src="${esc(src)}" alt="Additional event image ${index + 1}" loading="lazy">`).join("")}</div>` : ""}</section></div><aside class="card register-card"><div class="eyebrow">FREE REGISTRATION</div><h2 class="register-title">Save your spot</h2>${e.remaining !== null ? `<p class="subtle">${e.remaining} seat${e.remaining === 1 ? "" : "s"} remaining</p>` : ""}${e.tickets.map((ticket) => `<div class="ticket-option"><span>${esc(ticket.name)}</span><strong>${ticket.remaining === null ? "Open" : ticket.remaining === 0 ? "Full" : `${ticket.remaining} left`}</strong></div>`).join("")}<div id="public-alert">${close ? notice("Registration is closed for this event.") : ""}</div><form id="register-form">${availableTickets.length > 1 ? `<div class="field"><label for="ticket">Ticket category *</label><select name="ticket" id="ticket" required>${availableTickets.map((ticket) => `<option value="${esc(ticket.name)}">${esc(ticket.name)}</option>`).join("")}</select></div>` : `<input type="hidden" name="ticket" value="${esc(availableTickets[0]?.name || "General")}">`}${e.form.map(renderPublicField).join("")}${close ? "" : `<button class="btn register-button" type="submit">Complete registration</button>`}</form></aside></div><footer class="footer">Organized with Gather · Free event registration</footer></div>`;
+      )}<section class="public-section"><h2>Event details</h2><p class="subtle">Hosted by ${esc(e.organizer || "Event organizer")}. ${esc(e.mode === "online" ? "Online event" : `At ${e.venue || "venue to be announced"}`)}.${e.contactEmail ? ` Contact: ${esc(e.contactEmail)}.` : ""}</p>${e.videoUrl ? `<p><a href="${esc(e.videoUrl)}" target="_blank" rel="noopener noreferrer">Watch the event preview ↗</a></p>` : ""}${(e.images || []).length ? `<div class="event-gallery">${e.images.map((src, index) => `<img src="${esc(src)}" alt="Additional event image ${index + 1}" loading="lazy">`).join("")}</div>` : ""}</section></div><aside class="card register-card"><div class="eyebrow">FREE REGISTRATION</div><h2 class="register-title">Save your spot</h2>${e.remaining !== null ? `<p class="subtle">${e.remaining} seat${e.remaining === 1 ? "" : "s"} remaining</p>` : ""}${e.tickets.map((ticket) => `<div class="ticket-option"><span>${esc(ticket.name)}</span><strong>${ticket.remaining === null ? "Open" : ticket.remaining === 0 ? "Full" : `${ticket.remaining} left`}</strong></div>`).join("")}<div id="public-alert">${close ? notice(closeReason) : ""}</div><form id="register-form">${availableTickets.length > 1 ? `<div class="field"><label for="ticket">Ticket category *</label><select name="ticket" id="ticket" required>${availableTickets.map((ticket) => `<option value="${esc(ticket.name)}">${esc(ticket.name)}</option>`).join("")}</select></div>` : `<input type="hidden" name="ticket" value="${esc(availableTickets[0]?.name || "General")}">`}${e.form.map(renderPublicField).join("")}${close ? "" : `<button class="btn register-button" type="submit">Complete registration</button>`}</form></aside></div><footer class="footer">Organized with Gather · Free event registration</footer></div>`;
     if (close)
       document
         .querySelectorAll(
@@ -853,7 +935,7 @@ async function publicPage(slug) {
           `/api/public/${encodeURIComponent(slug)}/register`,
           { ticket: form.querySelector('[name="ticket"]').value, values },
         );
-        confirmation(result);
+        confirmation(result, slug);
       } catch (error) {
         document.querySelector("#public-alert").innerHTML = notice(
           error.message,
@@ -871,7 +953,7 @@ function renderPublicField(fieldDefinition, index) {
     label = `${esc(fieldDefinition.label)}${fieldDefinition.required ? " *" : ""}`,
     required = fieldDefinition.required ? "required" : "";
   if (fieldDefinition.type === "textarea")
-    return `<div class="field"><label for="${id}">${label}</label><textarea id="${id}" name="${id}" ${required} minlength="${fieldDefinition.minLength ?? ""}" maxlength="${fieldDefinition.maxLength ?? ""}"></textarea></div>`;
+    return `<div class="field"><label for="${id}">${label}</label><textarea id="${id}" name="${id}" ${required}${fieldDefinition.minLength !== null && fieldDefinition.minLength !== undefined ? ` minlength="${fieldDefinition.minLength}"` : ""}${fieldDefinition.maxLength !== null && fieldDefinition.maxLength !== undefined ? ` maxlength="${fieldDefinition.maxLength}"` : ""}></textarea></div>`;
   if (fieldDefinition.type === "file")
     return `<div class="field"><label for="${id}">${label}</label><input type="file" id="${id}" name="${id}" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf" ${required}><span class="hint">Accepted: images or PDF. Maximum size: 2 MB.</span></div>`;
   if (["select", "radio", "checkbox"].includes(fieldDefinition.type)) {
@@ -890,17 +972,29 @@ function renderPublicField(fieldDefinition, index) {
       number: "number",
       date: "date",
     }[fieldDefinition.type] || "text";
-  const min =
-      fieldDefinition.type === "number"
-        ? (fieldDefinition.min ?? "")
-        : (fieldDefinition.minLength ?? ""),
-    max =
-      fieldDefinition.type === "number"
-        ? (fieldDefinition.max ?? "")
-        : (fieldDefinition.maxLength ?? "");
-  return `<div class="field"><label for="${id}">${label}</label><input id="${id}" name="${id}" type="${type}" ${required} ${fieldDefinition.type === "phone" ? 'pattern="[+()0-9 .-]{7,25}"' : ""} ${fieldDefinition.type === "number" ? `min="${min}" max="${max}"` : `minlength="${min}" maxlength="${max}"`}></div>`;
+  const bounds = [];
+  if (fieldDefinition.type === "phone")
+    bounds.push('pattern="[\\+\\(\\)0-9 .\\-]{7,25}"');
+  if (fieldDefinition.type === "number") {
+    if (fieldDefinition.min !== null && fieldDefinition.min !== undefined)
+      bounds.push(`min="${fieldDefinition.min}"`);
+    if (fieldDefinition.max !== null && fieldDefinition.max !== undefined)
+      bounds.push(`max="${fieldDefinition.max}"`);
+  } else {
+    if (
+      fieldDefinition.minLength !== null &&
+      fieldDefinition.minLength !== undefined
+    )
+      bounds.push(`minlength="${fieldDefinition.minLength}"`);
+    if (
+      fieldDefinition.maxLength !== null &&
+      fieldDefinition.maxLength !== undefined
+    )
+      bounds.push(`maxlength="${fieldDefinition.maxLength}"`);
+  }
+  return `<div class="field"><label for="${id}">${label}</label><input id="${id}" name="${id}" type="${type}" ${required} ${bounds.join(" ")}></div>`;
 }
-function confirmation(result) {
+function confirmation(result, slug) {
   const emailNote =
     result.emailStatus === "sent"
       ? "A confirmation email was sent."
@@ -909,7 +1003,7 @@ function confirmation(result) {
         : result.emailStatus === "skipped"
           ? "Your registration is saved. No email address was provided."
           : "Your registration is saved. Email delivery is not configured.";
-  app.innerHTML = `<div class="public-wrap">${shell()}<main class="container"><section class="card confirmed"><div class="confirm-icon">✓</div><div class="eyebrow">YOU’RE REGISTERED</div><h1 class="title">See you there, ${esc(result.participantName)}!</h1><p class="subtle">Your registration for <strong>${esc(result.eventName)}</strong> is confirmed.</p><div class="card panel registration-id"><div class="stat-label">REGISTRATION ID</div><div class="stat-value">${esc(result.registrationId)}</div></div><p class="subtle">${esc(emailNote)}</p><a class="btn secondary" href="/ticket/${encodeURIComponent(result.registrationId)}?download=1">Download your QR ticket</a><a class="btn ghost" href="/">Back to Gather</a></section></main></div>`;
+  app.innerHTML = `<div class="public-wrap">${shell()}<main class="container"><section class="card confirmed"><div class="confirm-icon">✓</div><div class="eyebrow">YOU’RE REGISTERED</div><h1 class="title">See you there, ${esc(result.participantName)}!</h1><p class="subtle">Your registration for <strong>${esc(result.eventName)}</strong> is confirmed.</p><div class="card panel registration-id"><div class="stat-label">REGISTRATION ID</div><div class="stat-value">${esc(result.registrationId)}</div></div><p class="subtle">${esc(emailNote)}</p><a class="btn" href="/ticket/${encodeURIComponent(result.registrationId)}" target="_blank" rel="noopener">View QR ticket</a><a class="btn secondary" href="/ticket/${encodeURIComponent(result.registrationId)}?download=1">Download QR ticket</a>${slug ? `<a class="btn ghost" href="/event/${encodeURIComponent(slug)}">Back to event</a>` : `<a class="btn ghost" href="/">Back to Gather</a>`}</section></main></div>`;
 }
 async function adminPage(message = "") {
   try {

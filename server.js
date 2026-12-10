@@ -16,6 +16,7 @@ const {
   sha256,
 } = require("./src/security");
 const {
+  parseDataUrl,
   saveUpload,
   safeMediaUrl,
   initializeStorage,
@@ -140,6 +141,14 @@ function ensureReady() {
   return readyPromise;
 }
 
+const sessionUser = (u) => ({
+  id: u.id,
+  name: u.name,
+  email: u.email,
+  logo: u.logo || "",
+  description: u.description || "",
+});
+
 async function handleApi(req, res, url) {
   const route = url.pathname;
   if (
@@ -203,15 +212,16 @@ async function handleApi(req, res, url) {
   if (req.method === "GET" && route === "/api/session") {
     const u = await getSession(db, req);
     return json(res, 200, {
-      user: u ? { id: u.id, name: u.name, email: u.email } : null,
+      user: u ? sessionUser(u) : null,
     });
   }
   if (req.method === "POST" && route === "/api/auth/signup") {
-    const b = await parseBody(req);
+    const b = await parseBody(req, 3_000_000);
     const name = clean(b.name, 120),
       email = clean(b.email, 254).toLowerCase(),
       phone = clean(b.phone, 40),
-      password = String(b.password || "");
+      password = String(b.password || ""),
+      description = clean(b.description, 1000);
     if (
       !name ||
       !safeEmail(email) ||
@@ -225,9 +235,10 @@ async function handleApi(req, res, url) {
       });
     let logo = "";
     try {
-      logo = await safeMediaUrl(db, b.logo);
+      if (b.logoData) parseDataUrl(b.logoData, { imageOnly: true });
+      else logo = await safeMediaUrl(db, b.logo);
     } catch (error) {
-      return json(res, 400, { error: error.message });
+      return json(res, error.status || 400, { error: error.message });
     }
     const orgId = id(),
       pass = hashPassword(password);
@@ -247,7 +258,7 @@ async function handleApi(req, res, url) {
           phone,
           `${pass.salt}:${pass.hash}`,
           logo,
-          clean(b.description, 1000),
+          description,
         );
     } catch (e) {
       if (e.code === "23505" || String(e.message).includes("UNIQUE"))
@@ -255,6 +266,24 @@ async function handleApi(req, res, url) {
           error: "An account with that email already exists.",
         });
       throw e;
+    }
+    if (b.logoData) {
+      try {
+        const uploadedLogo = await saveUpload(db, {
+          data: b.logoData,
+          name: b.logoName || "organization-logo",
+          visibility: "public",
+          organizationId: orgId,
+          imageOnly: true,
+        });
+        logo = uploadedLogo.url;
+        await db
+          .prepare("UPDATE organizations SET logo=? WHERE id=?")
+          .run(logo, orgId);
+      } catch (error) {
+        await db.prepare("DELETE FROM organizations WHERE id=?").run(orgId);
+        return json(res, error.status || 400, { error: error.message });
+      }
     }
     if (verificationEnabled()) {
       const verifyToken = await createActionToken(orgId, "verify_email", 24);
@@ -272,7 +301,7 @@ async function handleApi(req, res, url) {
     return json(
       res,
       201,
-      { user: { id: orgId, name, email } },
+      { user: sessionUser({ id: orgId, name, email, logo, description }) },
       "application/json; charset=utf-8",
       { "Set-Cookie": cookie(sessionToken, SESSION_DAYS * 86400) },
     );
@@ -442,7 +471,7 @@ async function handleApi(req, res, url) {
     return json(
       res,
       200,
-      { user: { id: row.id, name: row.name, email: row.email } },
+      { user: sessionUser(row) },
       "application/json; charset=utf-8",
       { "Set-Cookie": cookie(token, SESSION_DAYS * 86400) },
     );
@@ -850,21 +879,16 @@ async function handleApi(req, res, url) {
       )
       .all(user.id);
     return json(res, 200, {
-      user: { id: user.id, name: user.name, email: user.email },
+      user: sessionUser(user),
       stats: {
         events: events.length,
         active: events.filter((e) => e.published && !e.cancelled && upcoming(e))
           .length,
         registrations: total,
       },
-      upcoming: await Promise.all(
-        events.filter(upcoming).slice(0, 5).map(publicEvent),
-      ),
+      upcoming: await Promise.all(events.filter(upcoming).map(publicEvent)),
       past: await Promise.all(
-        events
-          .filter((e) => !upcoming(e))
-          .slice(0, 5)
-          .map(publicEvent),
+        events.filter((e) => !upcoming(e)).map(publicEvent),
       ),
       recent,
       events: await Promise.all(events.map(publicEvent)),
@@ -996,7 +1020,9 @@ async function handleApi(req, res, url) {
   const csv = route.match(/^\/api\/events\/([\w-]+)\/export$/);
   if (csv && req.method === "GET") {
     const e = await db
-      .prepare("SELECT id,slug FROM events WHERE id=? AND organization_id=?")
+      .prepare(
+        "SELECT id,slug,form_json FROM events WHERE id=? AND organization_id=?",
+      )
       .get(csv[1], user.id);
     if (!e) return json(res, 404, { error: "Event not found." });
     const q = url.searchParams;
@@ -1015,6 +1041,16 @@ async function handleApi(req, res, url) {
         q.get("to") || "",
         q.get("to") || "",
       );
+    const formFields = asJson(e.form_json, []);
+    const extraKeys = [
+      ...new Set(
+        rows.flatMap((r) =>
+          Object.keys(asJson(r.fields_json, {})).filter(
+            (key) => !formFields.some((field) => field.id === key),
+          ),
+        ),
+      ),
+    ];
     const headers = [
       "Registration ID",
       "Name",
@@ -1022,8 +1058,11 @@ async function handleApi(req, res, url) {
       "Phone",
       "Ticket",
       "Registered at",
-      "Custom fields",
+      ...formFields.map((field) => field.label),
+      ...extraKeys,
     ];
+    const formatAnswer = (value) =>
+      Array.isArray(value) ? value.join(", ") : String(value ?? "");
     const quote = (x) => {
       let value = String(x ?? "");
       if (/^[=+\-@]/.test(value) || /^[\t\r\n]/.test(value))
@@ -1032,15 +1071,19 @@ async function handleApi(req, res, url) {
     };
     const body = [
       headers,
-      ...rows.map((r) => [
-        r.id,
-        r.participant_name,
-        r.participant_email,
-        r.participant_phone,
-        r.ticket_name,
-        r.created_at,
-        JSON.stringify(asJson(r.fields_json, {})),
-      ]),
+      ...rows.map((r) => {
+        const answers = asJson(r.fields_json, {});
+        return [
+          r.id,
+          r.participant_name,
+          r.participant_email,
+          r.participant_phone,
+          r.ticket_name,
+          r.created_at,
+          ...formFields.map((field) => formatAnswer(answers[field.id])),
+          ...extraKeys.map((key) => formatAnswer(answers[key])),
+        ];
+      }),
     ]
       .map((row) => row.map(quote).join(","))
       .join("\r\n");

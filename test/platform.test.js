@@ -138,6 +138,8 @@ test("organization, public registration, uploads, ticket, admin, and isolation f
   const owner = createClient(base);
   const other = createClient(base);
 
+  const imageData =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lV8AAAAASUVORK5CYII=";
   const ownerSignup = await owner.request("/api/auth/signup", {
     method: "POST",
     expectedStatus: 201,
@@ -147,6 +149,8 @@ test("organization, public registration, uploads, ticket, admin, and isolation f
       phone: "+1 555 010 2040",
       password: "a sufficiently long password",
       logo: "",
+      logoData: imageData,
+      logoName: "org-logo.png",
       description: "Smoke tested organization",
     },
   });
@@ -171,7 +175,7 @@ test("organization, public registration, uploads, ticket, admin, and isolation f
     body: { token: ownerVerifyToken },
     expectedStatus: 200,
   });
-  await owner.request("/api/auth/login", {
+  const loginRes = await owner.request("/api/auth/login", {
     method: "POST",
     body: {
       email: "owner@example.test",
@@ -179,6 +183,13 @@ test("organization, public registration, uploads, ticket, admin, and isolation f
     },
     expectedStatus: 200,
   });
+  assert.match(loginRes.data.user.logo, /^\/uploads\/[\da-f-]{36}\.png$/i);
+  const ownerSession = await owner.request("/api/session", {
+    expectedStatus: 200,
+  });
+  assert.equal(ownerSession.data.user.logo, loginRes.data.user.logo);
+  const orgLogoFile = await fetch(`${base}${loginRes.data.user.logo}`);
+  assert.equal(orgLogoFile.status, 200);
   await other.request("/api/auth/signup", {
     method: "POST",
     expectedStatus: 201,
@@ -207,8 +218,6 @@ test("organization, public registration, uploads, ticket, admin, and isolation f
     expectedStatus: 200,
   });
 
-  const imageData =
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lV8AAAAASUVORK5CYII=";
   const image = await owner.request("/api/uploads", {
     method: "POST",
     expectedStatus: 201,
@@ -370,7 +379,96 @@ test("organization, public registration, uploads, ticket, admin, and isolation f
   assert.match(filteredCsv.data, /ada@example\.test/);
   assert.doesNotMatch(filteredCsv.data, /bea@example\.test/);
   assert.match(filteredCsv.data, /^"Registration ID"/);
+  assert.match(filteredCsv.data, /"Dietary preference"/);
   assert.match(filteredCsv.data, /"'=HYPERLINK/);
+
+  const draftEvent = await owner.request("/api/events", {
+    method: "POST",
+    expectedStatus: 201,
+    body: {
+      name: "Unpublished Draft Event",
+      description: "Draft only",
+      eventDate: "2099-07-01",
+      form: [
+        { id: "name", label: "Full name", type: "text", required: true },
+        { id: "email", label: "Email", type: "email", required: true },
+      ],
+      tickets: [{ name: "General", capacity: 10 }],
+    },
+  });
+  await owner.request(`/api/public/${draftEvent.data.slug}/register`, {
+    method: "POST",
+    expectedStatus: 404,
+    body: {
+      ticket: "General",
+      values: { name: "Test", email: "test@example.test" },
+    },
+  });
+
+  const expiredEvent = await owner.request("/api/events", {
+    method: "POST",
+    expectedStatus: 201,
+    body: {
+      name: "Past Event",
+      description: "Already happened",
+      eventDate: "2000-01-01",
+      form: [
+        { id: "name", label: "Full name", type: "text", required: true },
+        { id: "email", label: "Email", type: "email", required: true },
+      ],
+      tickets: [{ name: "General", capacity: 10 }],
+    },
+  });
+  await owner.request(`/api/events/${expiredEvent.data.id}/publish`, {
+    method: "POST",
+    body: {},
+    expectedStatus: 200,
+  });
+  await owner.request(`/api/public/${expiredEvent.data.slug}/register`, {
+    method: "POST",
+    expectedStatus: 409,
+    body: {
+      ticket: "General",
+      values: { name: "Test", email: "test@example.test" },
+    },
+  });
+
+  const closedEvent = await owner.request("/api/events", {
+    method: "POST",
+    expectedStatus: 201,
+    body: {
+      name: "Closed Window Event",
+      description: "Future registration window",
+      eventDate: "2099-08-01",
+      registrationStart: "2098-01-01",
+      registrationEnd: "2098-12-31",
+      form: [
+        { id: "name", label: "Full name", type: "text", required: true },
+        { id: "email", label: "Email", type: "email", required: true },
+      ],
+      tickets: [{ name: "General", capacity: 10 }],
+    },
+  });
+  await owner.request(`/api/events/${closedEvent.data.id}/publish`, {
+    method: "POST",
+    body: {},
+    expectedStatus: 200,
+  });
+  await owner.request(`/api/public/${closedEvent.data.slug}/register`, {
+    method: "POST",
+    expectedStatus: 409,
+    body: {
+      ticket: "General",
+      values: { name: "Test", email: "test@example.test" },
+    },
+  });
+
+  const ownerDashboard = await owner.request("/api/dashboard", {
+    expectedStatus: 200,
+  });
+  assert.equal(ownerDashboard.data.user.logo, loginRes.data.user.logo);
+  assert.equal(ownerDashboard.data.upcoming.length, 3);
+  assert.equal(ownerDashboard.data.past.length, 1);
 
   assert.equal(
     (await other.request(`/api/events/${eventId}`)).response.status,
