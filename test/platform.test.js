@@ -6,10 +6,25 @@ const path = require("node:path");
 const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 const { after, test } = require("node:test");
+const { restoreVercelRoute } = require("../src/vercel-routing");
 
 const root = path.resolve(__dirname, "..");
 let server;
 let tempDirectory;
+
+test("Vercel forwarding restores original routes and keeps query parameters", () => {
+  assert.equal(
+    restoreVercelRoute(
+      "/api/index?__vercel_path=%2Fapi%2Fpublic%2Fmy-event&token=one%20two",
+    ),
+    "/api/public/my-event?token=one+two",
+  );
+  assert.equal(restoreVercelRoute("/api/index?__vercel_path=%2F"), "/");
+  assert.equal(
+    restoreVercelRoute("/api/index?token=one"),
+    "/api/index?token=one",
+  );
+});
 
 async function unusedPort() {
   const listener = net.createServer();

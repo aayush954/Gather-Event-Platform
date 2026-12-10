@@ -4,5 +4,23 @@
       "includeFiles": "public/**"
     }
   },
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
+  "rewrites": [
+    { "source": "/", "destination": "/index.html" },
+    { "source": "/event/:path*", "destination": "/index.html" },
+    { "source": "/admin", "destination": "/index.html" },
+    { "source": "/verify", "destination": "/index.html" },
+    { "source": "/reset", "destination": "/index.html" },
+    {
+      "source": "/ticket/:ticketId",
+      "destination": "/api/index?__vercel_path=/ticket/:ticketId"
+    },
+    {
+      "source": "/uploads/:filename",
+      "destination": "/api/index?__vercel_path=/uploads/:filename"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?__vercel_path=/api/:path*"
+    }
+  ]
 }

@@ -99,6 +99,8 @@ The Vercel serverless runtime cannot safely use the local SQLite file or local u
 5. To enable account verification, password recovery, and registration confirmations, set `RESEND_API_KEY` and a verified `EMAIL_FROM` in Vercel. Set these values only in provider dashboards, not in chat or source control.
 6. Redeploy after setting environment variables. Test signup using a real address, follow the verification email, then complete a public event registration and confirm the email.
 
+Vercel serves the app shell from `public/index.html`; API, ticket, and upload rewrites forward the original request path to the serverless handler.
+
 The PostgreSQL schema is initialized by the application on first invocation. `DATABASE_URL` must point to a database the application is authorized to migrate. Private participant files are served only after the organization ownership check. No Supabase project, live Vercel URL, or successful external email delivery is claimed until provider setup is complete and tested.
 
 ## Routes and user journeys
