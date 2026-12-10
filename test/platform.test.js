@@ -7,6 +7,7 @@ const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 const { after, test } = require("node:test");
 const { restoreVercelRoute } = require("../src/vercel-routing");
+const { postgresPoolConfig } = require("../src/database");
 
 const root = path.resolve(__dirname, "..");
 let server;
@@ -24,6 +25,29 @@ test("Vercel forwarding restores original routes and keeps query parameters", ()
     restoreVercelRoute("/api/index?token=one"),
     "/api/index?token=one",
   );
+});
+
+test("PostgreSQL pool config enables TLS for Supabase without strict chain failure", () => {
+  const withoutSslMode = postgresPoolConfig(
+    "postgresql://postgres.ref:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres",
+  );
+  assert.deepEqual(withoutSslMode.ssl, { rejectUnauthorized: false });
+
+  const withRequire = postgresPoolConfig(
+    "postgresql://postgres.ref:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=require",
+  );
+  assert.deepEqual(withRequire.ssl, { rejectUnauthorized: false });
+  assert.equal(withRequire.connectionString.includes("sslmode="), false);
+
+  const withVerifyFull = postgresPoolConfig(
+    "postgresql://postgres.ref:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=verify-full",
+  );
+  assert.deepEqual(withVerifyFull.ssl, { rejectUnauthorized: true });
+
+  const local = postgresPoolConfig(
+    "postgresql://postgres:secret@localhost:5432/events",
+  );
+  assert.equal(local.ssl, undefined);
 });
 
 async function unusedPort() {

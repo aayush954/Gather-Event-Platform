@@ -108,6 +108,27 @@ let sqlite;
 let pool;
 let initialized = false;
 
+function postgresPoolConfig(connectionString) {
+  const url = new URL(connectionString);
+  const sslMode = (url.searchParams.get("sslmode") || "").toLowerCase();
+  const isLocalHost = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
+  const config = {
+    max: process.env.VERCEL ? 3 : 10,
+    idleTimeoutMillis: 10000,
+    connectionTimeoutMillis: 10000,
+  };
+  if (!isLocalHost && sslMode !== "disable") {
+    if (["require", "prefer", "allow"].includes(sslMode)) {
+      url.searchParams.delete("sslmode");
+    }
+    config.ssl = ["verify-ca", "verify-full"].includes(sslMode)
+      ? { rejectUnauthorized: true }
+      : { rejectUnauthorized: false };
+  }
+  config.connectionString = url.toString();
+  return config;
+}
+
 const normalizeSql = (sql) => {
   let index = 0;
   return sql
@@ -191,7 +212,7 @@ const db = {
         );
       const { Pool, types } = require("pg");
       types.setTypeParser(20, Number);
-      pool = new Pool({ connectionString: process.env.DATABASE_URL });
+      pool = new Pool(postgresPoolConfig(process.env.DATABASE_URL));
       const pg = postgresDatabase();
       const pgSchema = schema
         .replace(/PRAGMA[^;]*;/g, "")
@@ -306,6 +327,7 @@ const db = {
     if (pool) await pool.end();
     if (sqlite) sqlite.close();
   },
+  postgresPoolConfig,
 };
 
 module.exports = db;

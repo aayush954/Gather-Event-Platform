@@ -30,6 +30,16 @@ async function initializeStorage() {
     [publicBucket, true],
     [privateBucket, false],
   ]) {
+    const existing = await fetch(
+      `${storageUrl}/storage/v1/bucket/${encodeURIComponent(bucket)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${storageKey}`,
+          apikey: storageKey,
+        },
+      },
+    );
+    if (existing.ok) continue;
     const response = await fetch(`${storageUrl}/storage/v1/bucket`, {
       method: "POST",
       headers: {

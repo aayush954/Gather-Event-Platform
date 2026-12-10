@@ -39,6 +39,7 @@ const {
   revokeSessions,
   bootstrapAdmin,
 } = require("./src/auth");
+const { restoreVercelRoute } = require("./src/vercel-routing");
 
 const id = () => crypto.randomUUID();
 const createActionToken = async (orgId, purpose, hours) => {
@@ -124,10 +125,20 @@ const publicEvent = async (row) => {
     tickets,
   };
 };
-const ready = db
-  .initialize()
-  .then(() => initializeStorage())
-  .then(() => bootstrapAdmin(db, id));
+let readyPromise = null;
+function ensureReady() {
+  if (!readyPromise) {
+    readyPromise = db
+      .initialize()
+      .then(() => initializeStorage())
+      .then(() => bootstrapAdmin(db, id))
+      .catch((error) => {
+        readyPromise = null;
+        throw error;
+      });
+  }
+  return readyPromise;
+}
 
 async function handleApi(req, res, url) {
   const route = url.pathname;
@@ -529,13 +540,7 @@ async function handleApi(req, res, url) {
           .get(event.id)
       : null;
     const registered = Number(registrationCount?.n || 0);
-    const capacity = event
-      ? (
-          await db
-            .prepare("SELECT capacity FROM events WHERE id=?")
-            .get(event.id)
-        ).capacity
-      : 0;
+    const capacity = Number(event?.capacity || 0);
     if (
       !event ||
       !event.published ||
@@ -1318,6 +1323,7 @@ async function saveEvent(res, user, b, eventId) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    req.url = restoreVercelRoute(req.url);
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/")) return await handleApi(req, res, url);
     if (
@@ -1427,7 +1433,7 @@ const server = http.createServer(async (req, res) => {
 });
 server.handler = async (req, res) => {
   try {
-    await ready;
+    await ensureReady();
     await new Promise((resolve) => {
       res.once("finish", resolve);
       res.once("close", resolve);
@@ -1441,7 +1447,7 @@ server.handler = async (req, res) => {
 };
 
 if (require.main === module) {
-  ready
+  ensureReady()
     .then(() =>
       server.listen(PORT, () =>
         console.log(`Gather is running at http://localhost:${PORT}`),

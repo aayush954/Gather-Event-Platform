@@ -33,6 +33,9 @@ const readFileData = (file) =>
     reader.readAsDataURL(file);
   });
 async function uploadEventImage(file) {
+  if (file.size > 2 * 1024 * 1024) {
+    throw new Error("Images must be 2 MB or smaller.");
+  }
   const data = await readFileData(file);
   return post("/api/uploads", { name: file.name, data });
 }
@@ -722,6 +725,9 @@ async function eventManager(id) {
         dashboard();
       }
     };
+    const fieldLabels = new Map(
+      (e.form || []).map((item) => [item.id, item.label]),
+    );
     const loadRows = async () => {
       const params = new URLSearchParams({
         q: document.querySelector("#filter-q").value,
@@ -741,7 +747,7 @@ async function eventManager(id) {
                 )
                   .map(
                     ([key, value]) =>
-                      `<dt>${esc(key)}</dt><dd>${typeof value === "string" && /^[\da-f-]{36}$/i.test(value) ? `<a href="/api/events/${id}/uploads/${encodeURIComponent(value)}">Download uploaded file</a>` : esc(Array.isArray(value) ? value.join(", ") : value)}</dd>`,
+                      `<dt>${esc(fieldLabels.get(key) || key)}</dt><dd>${typeof value === "string" && /^[\da-f-]{36}$/i.test(value) ? `<a href="/api/events/${id}/uploads/${encodeURIComponent(value)}">Download uploaded file</a>` : esc(Array.isArray(value) ? value.join(", ") : value)}</dd>`,
                   )
                   .join("")}</dl></details></td></tr>`,
             )
@@ -828,12 +834,19 @@ async function publicPage(slug) {
             } else values[fieldDefinition.id] = "";
           } else {
             const inputs = [...form.querySelectorAll(`[name="f${index}"]`)];
-            values[fieldDefinition.id] =
-              fieldDefinition.type === "checkbox"
-                ? inputs
-                    .filter((element) => element.checked)
-                    .map((element) => element.value)
-                : inputs[0]?.value || "";
+            if (fieldDefinition.type === "checkbox") {
+              const checked = inputs
+                .filter((element) => element.checked)
+                .map((element) => element.value);
+              if (fieldDefinition.required && !checked.length) {
+                throw Error(
+                  `Please select at least one option for ${fieldDefinition.label}.`,
+                );
+              }
+              values[fieldDefinition.id] = checked;
+            } else {
+              values[fieldDefinition.id] = inputs[0]?.value || "";
+            }
           }
         }
         const result = await post(
@@ -867,7 +880,7 @@ function renderPublicField(fieldDefinition, index) {
       : ["Option 1", "Option 2"];
     if (fieldDefinition.type === "select")
       return `<div class="field"><label for="${id}">${label}</label><select id="${id}" name="${id}" ${required}><option value="">Choose…</option>${options.map((option) => `<option value="${esc(option)}">${esc(option)}</option>`).join("")}</select></div>`;
-    return `<fieldset class="field choice-field"><legend>${label}</legend>${options.map((option, optionIndex) => `<label><input type="${fieldDefinition.type}" name="${id}" value="${esc(option)}" ${fieldDefinition.required && (fieldDefinition.type === "radio" || optionIndex === 0) ? "required" : ""}> ${esc(option)}</label>`).join("")}</fieldset>`;
+    return `<fieldset class="field choice-field"><legend>${label}</legend>${options.map((option) => `<label><input type="${fieldDefinition.type}" name="${id}" value="${esc(option)}" ${fieldDefinition.required && fieldDefinition.type === "radio" ? "required" : ""}> ${esc(option)}</label>`).join("")}</fieldset>`;
   }
   const type =
     {

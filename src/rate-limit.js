@@ -2,8 +2,10 @@ const buckets = new Map();
 
 function consumeRateLimit(request, key, { limit, windowMs }) {
   const now = Date.now();
-  // Use the direct peer address unless proxy trust is explicitly implemented.
-  const ip = request.socket.remoteAddress || "unknown";
+  const forwardedIp = process.env.VERCEL
+    ? String(request.headers?.["x-real-ip"] || "").trim()
+    : "";
+  const ip = forwardedIp || request.socket?.remoteAddress || "unknown";
   const bucketKey = `${key}:${ip}`;
   let bucket = buckets.get(bucketKey);
   if (!bucket || bucket.resetAt <= now)

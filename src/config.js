@@ -3,8 +3,13 @@ const fs = require("node:fs");
 
 const ROOT = path.resolve(__dirname, "..");
 const PORT = Number(process.env.PORT || 3000);
+const vercelOrigin =
+  process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
 const PUBLIC_BASE_URL = (
-  process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`
+  process.env.PUBLIC_BASE_URL ||
+  (vercelOrigin
+    ? `https://${vercelOrigin.replace(/^https?:\/\//, "")}`
+    : `http://localhost:${PORT}`)
 ).replace(/\/$/, "");
 const publicBaseUrl = new URL(PUBLIC_BASE_URL);
 if (!["http:", "https:"].includes(publicBaseUrl.protocol))

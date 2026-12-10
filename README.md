@@ -25,6 +25,13 @@ Gather lets organizations create and publish event pages, collect registrations,
 
 No original assignment requirement is intentionally removed. Where a third-party service is optional, the app remains usable without it and reports its status.
 
+## Tech stack and database choice
+
+- **Backend (`Node.js` built-in `http`, `crypto`, `node:sqlite`, `pg`)**: Keeps the server dependency-light and easy to reason about during code walkthroughs while supporting both local execution (`server.js`) and Vercel serverless deployment (`api/index.js`).
+- **Frontend (Vanilla HTML/CSS/JS)**: Zero build step, fast load times, and direct DOM control for the multi-step event wizard, live landing-page preview, drag-and-drop section ordering, and dynamic registration form validation.
+- **Database (SQLite locally, PostgreSQL on Supabase in production)**: Event management has clear relational ownership (`organizations` -> `events` -> `registrations` and `uploads`), requiring foreign-key integrity and transaction-level locking (`BEGIN IMMEDIATE` in SQLite, `SELECT ... FOR UPDATE` in PostgreSQL) to prevent concurrent overbooking. JSON columns (`page_json`, `form_json`, `tickets_json`, `fields_json`) keep custom landing-page sections, dynamic registration fields, and submitted answers flexible without schema churn.
+- **Storage & Email (Supabase Storage + Resend)**: Local disk works out of the box for development, while Supabase Storage buckets (`event-public` / `event-private`) and Resend provide durable serverless media storage and transactional emails in production.
+
 ## Project structure
 
 - `server.js` — HTTP routes and request orchestration.
@@ -199,6 +206,6 @@ To deploy, create a Supabase project and set `DATABASE_URL`, `SUPABASE_URL`, and
 - Rate limits live in process memory and assume the documented single server process. For multiple instances, use shared storage. Behind a reverse proxy, protect/normalize forwarded client addresses before adding proxy trust.
 - Capacity `0` means unlimited. Ticket capacity `0` also means unlimited for that category.
 - Image and participant uploads are capped at 2 MB and checked against allowed image/PDF types. Configure appropriate database and storage backups.
-- This is a single-process SQLite app. Keep one server instance and persistent local disk. For multi-instance hosting, move to a shared managed database and storage service.
+- SQLite is for local development and tests (`BEGIN IMMEDIATE`). In production on Vercel, the app uses PostgreSQL (`DATABASE_URL`) and Supabase Storage (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`).
 - Admin account creation is configurable at startup. Admin-specific password reset is not implemented; platform owners rotate the configured admin secret out of band.
 - Do not expose the local development server directly to the public internet. Use HTTPS and production secrets when deploying.
