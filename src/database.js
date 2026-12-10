@@ -1,11 +1,7 @@
 const { DatabaseSync } = require("node:sqlite");
 const { DB_PATH } = require("./config");
 
-const db = new DatabaseSync(DB_PATH);
-db.exec(`
-  PRAGMA foreign_keys = ON;
-  PRAGMA journal_mode = WAL;
-
+const schema = `
   CREATE TABLE IF NOT EXISTS organizations (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -105,37 +101,211 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS registrations_event_idx
     ON registrations(event_id, created_at);
   CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
-`);
+`;
 
-// Existing installs may predate these optional event fields.
-const eventColumns = new Set(
-  db
-    .prepare("PRAGMA table_info(events)")
-    .all()
-    .map((row) => row.name),
-);
-const organizationColumns = new Set(
-  db
-    .prepare("PRAGMA table_info(organizations)")
-    .all()
-    .map((row) => row.name),
-);
-if (!organizationColumns.has("email_verified_at")) {
-  db.exec("ALTER TABLE organizations ADD COLUMN email_verified_at TEXT");
-  // Existing accounts predate verification; keep their access working.
-  db.exec("UPDATE organizations SET email_verified_at=datetime('now')");
+const isPostgres = Boolean(process.env.DATABASE_URL);
+let sqlite;
+let pool;
+let initialized = false;
+
+const normalizeSql = (sql) => {
+  let index = 0;
+  return sql
+    .replace(
+      /datetime\('now'\)/gi,
+      "to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')",
+    )
+    .replace(/date\(([^)]+)\)/gi, "CAST($1 AS DATE)")
+    .replace(/COLLATE\s+NOCASE/gi, "")
+    .replace(/\?/g, () => `$${++index}`);
+};
+
+function sqliteDatabase(connection = sqlite) {
+  const adapter = {
+    one(sql, params = []) {
+      return connection.prepare(sql).get(...params) || null;
+    },
+    all(sql, params = []) {
+      return connection.prepare(sql).all(...params);
+    },
+    run(sql, params = []) {
+      const result = connection.prepare(sql).run(...params);
+      return { changes: Number(result.changes) };
+    },
+    exec(sql) {
+      connection.exec(sql);
+    },
+    async lockEvent(slug) {
+      return this.one("SELECT id FROM events WHERE slug=?", [slug]);
+    },
+  };
+  adapter.prepare = (sql) => ({
+    get: (...params) => adapter.one(sql, params),
+    all: (...params) => adapter.all(sql, params),
+    run: (...params) => adapter.run(sql, params),
+  });
+  return adapter;
 }
-if (!eventColumns.has("time_zone"))
-  db.exec(
-    "ALTER TABLE events ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'UTC'",
-  );
-if (!eventColumns.has("cancelled"))
-  db.exec("ALTER TABLE events ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0");
-if (!eventColumns.has("video_url"))
-  db.exec("ALTER TABLE events ADD COLUMN video_url TEXT DEFAULT ''");
-if (!eventColumns.has("images_json"))
-  db.exec(
-    "ALTER TABLE events ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
-  );
+
+function postgresDatabase(connection = pool) {
+  const adapter = {
+    async one(sql, params = []) {
+      const result = await connection.query(normalizeSql(sql), params);
+      return result.rows[0] || null;
+    },
+    async all(sql, params = []) {
+      const result = await connection.query(normalizeSql(sql), params);
+      return result.rows;
+    },
+    async run(sql, params = []) {
+      const result = await connection.query(normalizeSql(sql), params);
+      return { changes: Number(result.rowCount || 0) };
+    },
+    async exec(sql) {
+      await connection.query(normalizeSql(sql));
+    },
+    async lockEvent(slug) {
+      return this.one("SELECT id FROM events WHERE slug=? FOR UPDATE", [slug]);
+    },
+  };
+  adapter.prepare = (sql) => ({
+    get: (...params) => adapter.one(sql, params),
+    all: (...params) => adapter.all(sql, params),
+    run: (...params) => adapter.run(sql, params),
+  });
+  return adapter;
+}
+
+const db = {
+  isPostgres,
+  async initialize() {
+    if (initialized) return;
+    if (process.env.VERCEL && !isPostgres)
+      throw new Error(
+        "DATABASE_URL must point to a persistent PostgreSQL database on Vercel.",
+      );
+    if (isPostgres) {
+      if (process.env.VERCEL && !process.env.SUPABASE_URL)
+        throw new Error(
+          "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for Vercel storage.",
+        );
+      const { Pool, types } = require("pg");
+      types.setTypeParser(20, Number);
+      pool = new Pool({ connectionString: process.env.DATABASE_URL });
+      const pg = postgresDatabase();
+      const pgSchema = schema
+        .replace(/PRAGMA[^;]*;/g, "")
+        .replace(/COLLATE\s+NOCASE/gi, "")
+        .replace(
+          /TEXT NOT NULL DEFAULT \(datetime\('now'\)\)/gi,
+          "TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'))",
+        );
+      await pg.exec(pgSchema);
+      await pg.exec(`
+        ALTER TABLE organizations ADD COLUMN IF NOT EXISTS email_verified_at TEXT;
+        ALTER TABLE events ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'UTC';
+        ALTER TABLE events ADD COLUMN IF NOT EXISTS cancelled INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE events ADD COLUMN IF NOT EXISTS video_url TEXT DEFAULT '';
+        ALTER TABLE events ADD COLUMN IF NOT EXISTS images_json TEXT NOT NULL DEFAULT '[]';
+      `);
+    } else {
+      const fs = require("node:fs");
+      const path = require("node:path");
+      fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+      sqlite = new DatabaseSync(DB_PATH);
+      sqlite.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
+      sqlite.exec(schema);
+      const columns = (table) =>
+        new Set(
+          sqlite
+            .prepare(`PRAGMA table_info(${table})`)
+            .all()
+            .map((row) => row.name),
+        );
+      const eventColumns = columns("events");
+      const organizationColumns = columns("organizations");
+      if (!organizationColumns.has("email_verified_at")) {
+        sqlite.exec(
+          "ALTER TABLE organizations ADD COLUMN email_verified_at TEXT",
+        );
+        sqlite.exec(
+          "UPDATE organizations SET email_verified_at=datetime('now')",
+        );
+      }
+      if (!eventColumns.has("time_zone"))
+        sqlite.exec(
+          "ALTER TABLE events ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'UTC'",
+        );
+      if (!eventColumns.has("cancelled"))
+        sqlite.exec(
+          "ALTER TABLE events ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0",
+        );
+      if (!eventColumns.has("video_url"))
+        sqlite.exec("ALTER TABLE events ADD COLUMN video_url TEXT DEFAULT ''");
+      if (!eventColumns.has("images_json"))
+        sqlite.exec(
+          "ALTER TABLE events ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
+        );
+    }
+    initialized = true;
+  },
+  one(...args) {
+    return isPostgres
+      ? postgresDatabase().one(...args)
+      : sqliteDatabase().one(...args);
+  },
+  all(...args) {
+    return isPostgres
+      ? postgresDatabase().all(...args)
+      : sqliteDatabase().all(...args);
+  },
+  run(...args) {
+    return isPostgres
+      ? postgresDatabase().run(...args)
+      : sqliteDatabase().run(...args);
+  },
+  exec(...args) {
+    return isPostgres
+      ? postgresDatabase().exec(...args)
+      : sqliteDatabase().exec(...args);
+  },
+  prepare(sql) {
+    return {
+      get: (...params) => this.one(sql, params),
+      all: (...params) => this.all(sql, params),
+      run: (...params) => this.run(sql, params),
+    };
+  },
+  async transaction(callback) {
+    if (isPostgres) {
+      const client = await pool.connect();
+      const tx = postgresDatabase(client);
+      try {
+        await client.query("BEGIN");
+        const result = await callback(tx);
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+    sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      const result = await callback(sqliteDatabase());
+      sqlite.exec("COMMIT");
+      return result;
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  },
+  async close() {
+    if (pool) await pool.end();
+    if (sqlite) sqlite.close();
+  },
+};
 
 module.exports = db;

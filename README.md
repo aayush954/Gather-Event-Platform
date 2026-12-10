@@ -29,7 +29,7 @@ No original assignment requirement is intentionally removed. Where a third-party
 
 - `server.js` — HTTP routes and request orchestration.
 - `src/config.js` — runtime paths and configuration.
-- `src/database.js` — SQLite schema, indexes, and forward-compatible column migrations.
+- `src/database.js` — SQLite/PostgreSQL adapters, schema, indexes, and migrations.
 - `src/auth.js` — organization/admin sessions and authorization helpers.
 - `src/security.js` — input normalization, passwords, slugs, and token hashing.
 - `src/http.js` — response helpers and bounded JSON parsing.
@@ -38,6 +38,7 @@ No original assignment requirement is intentionally removed. Where a third-party
 - `src/time.js` — IANA time-zone validation and event-local date calculations.
 - `src/rate-limit.js` — per-IP throttling for sensitive and public write routes.
 - `public/` — browser application and styles.
+- `api/index.js` and `vercel.json` — Vercel serverless entry point and route rewrite.
 - `test/platform.test.js` — isolated end-to-end API flow test using temporary database and uploads.
 
 ## Requirements
@@ -67,20 +68,38 @@ npm start
 
 ## Configuration
 
-| Variable          | Default                 | Purpose                                                                                                   |
-| ----------------- | ----------------------- | --------------------------------------------------------------------------------------------------------- |
-| `PORT`            | `3000`                  | Local HTTP port.                                                                                          |
-| `PUBLIC_BASE_URL` | `http://localhost:3000` | Origin used when creating verification and password-reset links; set the real HTTPS origin in production. |
-| `DB_PATH`         | `./data/events.sqlite`  | SQLite database path. Relative paths resolve from the project directory.                                  |
-| `UPLOAD_DIR`      | `./uploads`             | Persistent media and participant-file storage.                                                            |
-| `NODE_ENV`        | `development`           | Set to `production` behind HTTPS to enable Secure session cookies.                                        |
-| `ADMIN_EMAIL`     | unset                   | Optional platform administrator account email.                                                            |
-| `ADMIN_PASSWORD`  | unset                   | Optional platform administrator password; use at least 14 characters and keep it secret in local `.env`.  |
-| `RESEND_API_KEY`  | unset                   | Optional Resend API key for confirmation email.                                                           |
-| `EMAIL_FROM`      | unset                   | Verified Resend sender address, required with the API key.                                                |
-| `EMAIL_DELIVERY`  | unset                   | Set to `console` only during local development to print test links; never enable in production.           |
+| Variable                    | Default                 | Purpose                                                                                                   |
+| --------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `PORT`                      | `3000`                  | Local HTTP port.                                                                                          |
+| `PUBLIC_BASE_URL`           | `http://localhost:3000` | Origin used when creating verification and password-reset links; set the real HTTPS origin in production. |
+| `DB_PATH`                   | `./data/events.sqlite`  | Local SQLite database path. Relative paths resolve from the project directory.                            |
+| `DATABASE_URL`              | unset                   | Optional PostgreSQL connection string; required on Vercel.                                                |
+| `SUPABASE_URL`              | unset                   | Supabase project URL used for durable object storage.                                                     |
+| `SUPABASE_SERVICE_ROLE_KEY` | unset                   | Server-only Supabase Storage key. Never expose it to browser code or commit it.                           |
+| `SUPABASE_PUBLIC_BUCKET`    | `event-public`          | Bucket used for event images; created on startup when absent.                                             |
+| `SUPABASE_PRIVATE_BUCKET`   | `event-private`         | Private bucket used for participant uploads; created on startup when absent.                              |
+| `UPLOAD_DIR`                | `./uploads`             | Local media and participant-file storage when Supabase Storage is not configured.                         |
+| `NODE_ENV`                  | `development`           | Set to `production` behind HTTPS to enable Secure session cookies.                                        |
+| `ADMIN_EMAIL`               | unset                   | Optional platform administrator account email.                                                            |
+| `ADMIN_PASSWORD`            | unset                   | Optional platform administrator password; use at least 14 characters and keep it secret in local `.env`.  |
+| `RESEND_API_KEY`            | unset                   | Optional Resend API key for confirmation email.                                                           |
+| `EMAIL_FROM`                | unset                   | Verified Resend sender address, required with the API key.                                                |
+| `EMAIL_DELIVERY`            | unset                   | Set to `console` only during local development to print test links; never enable in production.           |
 
 The example file contains no credentials. Admin bootstrap happens only when both admin settings are supplied. With Resend configured, new organization accounts require email verification before sign-in; links expire after 24 hours and are single-use. Password-reset links expire after one hour, are single-use, and revoke existing sessions. Recovery uses a generic response so callers cannot check whether an email is registered. Without email settings, signup remains available and new accounts are marked verified; recovery and verification resend report that email is unavailable. Registration confirmation status is reported truthfully.
+
+## Deploy to Vercel with Supabase
+
+The Vercel serverless runtime cannot safely use the local SQLite file or local upload directory as durable shared storage. This project uses PostgreSQL and Supabase Storage when deployed:
+
+1. Create a Supabase project on its free plan. In Project Settings, copy the PostgreSQL connection string (prefer the transaction pooler URL and include SSL parameters) and project URL. Keep the service-role key private.
+2. Import this existing GitHub repository into Vercel and select Node.js 22 or newer.
+3. Configure `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in Vercel's environment settings. The app creates its tables and public/private storage buckets during startup. The database role must be allowed to create/alter tables, and Storage permissions must allow bucket creation.
+4. Configure `PUBLIC_BASE_URL` to the final HTTPS Vercel domain and set `NODE_ENV=production`.
+5. To enable account verification, password recovery, and registration confirmations, set `RESEND_API_KEY` and a verified `EMAIL_FROM` in Vercel. Set these values only in provider dashboards, not in chat or source control.
+6. Redeploy after setting environment variables. Test signup using a real address, follow the verification email, then complete a public event registration and confirm the email.
+
+The PostgreSQL schema is initialized by the application on first invocation. `DATABASE_URL` must point to a database the application is authorized to migrate. Private participant files are served only after the organization ownership check. No Supabase project, live Vercel URL, or successful external email delivery is claimed until provider setup is complete and tested.
 
 ## Routes and user journeys
 
@@ -116,7 +135,7 @@ erDiagram
   UPLOADS { text id PK; text event_id FK; text organization_id FK; text visibility; text storage_name UK; text mime_type }
 ```
 
-SQLite foreign keys cascade event deletion to registration and upload metadata. Uploaded files are stored under `UPLOAD_DIR`; use persistent storage and backups for real deployments. JSON columns hold configurable page sections, form definitions, ticket categories, gallery references, and submitted answers.
+SQLite and PostgreSQL foreign keys cascade event deletion to registration and upload metadata. Local uploads are stored under `UPLOAD_DIR`; deployed uploads use Supabase Storage. JSON columns hold configurable page sections, form definitions, ticket categories, gallery references, and submitted answers.
 
 ## Checks
 
@@ -155,7 +174,7 @@ These credentials exist only while `npm test` is running under temporary environ
 ### Known issues and limits
 
 - Rate limiting is process-local and is not shared across multiple server instances.
-- SQLite requires a persistent local disk and one server process in the documented deployment model.
+- SQLite is for local development and tests. Vercel requires `DATABASE_URL` and Supabase Storage configuration; real PostgreSQL and provider operation remain unverified until configured.
 - Admin password reset is not implemented; rotate the configured bootstrap secret out of band.
 - Responsive layouts are implemented through CSS breakpoints, but no browser viewport or automated accessibility test is included.
 - QR tickets identify a registration by ID; the public ticket route is not a cryptographically authenticated check-in system.
@@ -167,17 +186,17 @@ These credentials exist only while `npm test` is running under temporary environ
 - SQLite JSON columns are used for configurable page sections, form definitions, ticket categories, gallery images, and submitted answers.
 - No payment is required because all registrations are free.
 - Resend is optional. Without it, the app reports email delivery honestly as not configured or uses console previews only in development tests.
-- Public/private upload files are stored locally under `UPLOAD_DIR`; production deployments require persistent disk or a future managed-storage integration.
+- Local public/private upload files are stored under `UPLOAD_DIR`; Vercel uses Supabase Storage and requires the server-only service-role key.
 
 ## External configuration required
 
-To verify real email delivery, set `RESEND_API_KEY` and a verified `EMAIL_FROM` sender in production, then set `PUBLIC_BASE_URL` to the HTTPS origin. To provide a real platform administrator, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the deployment environment. No credentials should be committed to source control.
+To deploy, create a Supabase project and set `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` privately in Vercel. To verify real email delivery, set `RESEND_API_KEY` and a verified `EMAIL_FROM` sender, then set `PUBLIC_BASE_URL` to the HTTPS origin. To provide a real platform administrator, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the deployment environment. No credentials should be committed to source control.
 
 ## Operational notes and limits
 
 - Rate limits live in process memory and assume the documented single server process. For multiple instances, use shared storage. Behind a reverse proxy, protect/normalize forwarded client addresses before adding proxy trust.
 - Capacity `0` means unlimited. Ticket capacity `0` also means unlimited for that category.
-- Image and participant uploads are capped at 2 MB and checked against allowed image/PDF types. Configure persistent disk space and appropriate backups.
+- Image and participant uploads are capped at 2 MB and checked against allowed image/PDF types. Configure appropriate database and storage backups.
 - This is a single-process SQLite app. Keep one server instance and persistent local disk. For multi-instance hosting, move to a shared managed database and storage service.
 - Admin account creation is configurable at startup. Admin-specific password reset is not implemented; platform owners rotate the configured admin secret out of band.
 - Do not expose the local development server directly to the public internet. Use HTTPS and production secrets when deploying.

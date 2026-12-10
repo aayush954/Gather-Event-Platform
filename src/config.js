@@ -18,8 +18,10 @@ const DB_PATH = path.resolve(ROOT, process.env.DB_PATH || "data/events.sqlite");
 const UPLOAD_DIR = path.resolve(ROOT, process.env.UPLOAD_DIR || "uploads");
 const SESSION_DAYS = 7;
 
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+if (!process.env.VERCEL) {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
 
 module.exports = {
   ROOT,

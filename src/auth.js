@@ -12,11 +12,11 @@ const headerToken = (request) => {
 const cookie = (token, maxAge) =>
   `sid=${token || ""}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge};${process.env.NODE_ENV === "production" ? " Secure;" : ""}`;
 
-const getSession = (db, request) => {
+const getSession = async (db, request) => {
   const token = headerToken(request);
   if (!token) return null;
   return (
-    db
+    (await db
       .prepare(
         `
       SELECT o.* FROM sessions s
@@ -24,15 +24,15 @@ const getSession = (db, request) => {
       WHERE s.token_hash=? AND s.expires_at > datetime('now') AND o.active=1
     `,
       )
-      .get(sha256(token)) || null
+      .get(sha256(token))) || null
   );
 };
 
-const getAdmin = (db, request) => {
+const getAdmin = async (db, request) => {
   const token = headerToken(request);
   if (!token) return null;
   return (
-    db
+    (await db
       .prepare(
         `
       SELECT a.* FROM admin_sessions s
@@ -40,18 +40,18 @@ const getAdmin = (db, request) => {
       WHERE s.token_hash=? AND s.expires_at > datetime('now') AND a.active=1
     `,
       )
-      .get(sha256(token)) || null
+      .get(sha256(token))) || null
   );
 };
 
-const authRequired = (db, request, response) => {
-  const user = getSession(db, request);
+const authRequired = async (db, request, response) => {
+  const user = await getSession(db, request);
   if (!user) jsonUnauthorized(response, "Please sign in to continue.");
   return user;
 };
 
-const adminRequired = (db, request, response) => {
-  const admin = getAdmin(db, request);
+const adminRequired = async (db, request, response) => {
+  const admin = await getAdmin(db, request);
   if (!admin) jsonUnauthorized(response, "Administrator sign-in is required.");
   return admin;
 };
@@ -64,52 +64,56 @@ function jsonUnauthorized(response, message) {
   response.end(JSON.stringify({ error: message }));
 }
 
-const createSession = (db, organizationId) => {
+const createSession = async (db, organizationId) => {
   const token = crypto.randomBytes(32).toString("hex");
   const expiry = new Date(Date.now() + SESSION_DAYS * 86400000)
     .toISOString()
     .replace("T", " ")
     .slice(0, 19);
-  db.prepare(
-    "INSERT INTO sessions(token_hash,organization_id,expires_at) VALUES(?,?,?)",
-  ).run(sha256(token), organizationId, expiry);
+  await db
+    .prepare(
+      "INSERT INTO sessions(token_hash,organization_id,expires_at) VALUES(?,?,?)",
+    )
+    .run(sha256(token), organizationId, expiry);
   return token;
 };
 
-const createAdminSession = (db, adminId) => {
+const createAdminSession = async (db, adminId) => {
   const token = crypto.randomBytes(32).toString("hex");
   const expiry = new Date(Date.now() + SESSION_DAYS * 86400000)
     .toISOString()
     .replace("T", " ")
     .slice(0, 19);
-  db.prepare(
-    "INSERT INTO admin_sessions(token_hash,admin_id,expires_at) VALUES(?,?,?)",
-  ).run(sha256(token), adminId, expiry);
+  await db
+    .prepare(
+      "INSERT INTO admin_sessions(token_hash,admin_id,expires_at) VALUES(?,?,?)",
+    )
+    .run(sha256(token), adminId, expiry);
   return token;
 };
 
-const revokeSessions = (db, request) => {
+const revokeSessions = async (db, request) => {
   const token = headerToken(request);
   if (!token) return;
   const tokenHash = sha256(token);
-  db.prepare("DELETE FROM sessions WHERE token_hash=?").run(tokenHash);
-  db.prepare("DELETE FROM admin_sessions WHERE token_hash=?").run(tokenHash);
+  await db.prepare("DELETE FROM sessions WHERE token_hash=?").run(tokenHash);
+  await db
+    .prepare("DELETE FROM admin_sessions WHERE token_hash=?")
+    .run(tokenHash);
 };
 
-const bootstrapAdmin = (db, id) => {
+const bootstrapAdmin = async (db, id) => {
   const email = clean(process.env.ADMIN_EMAIL, 254).toLowerCase();
   const password = process.env.ADMIN_PASSWORD || "";
   if (!email || !password || !safeEmail(email) || password.length < 14)
     return false;
-  if (db.prepare("SELECT id FROM admins WHERE email=?").get(email))
+  if (await db.prepare("SELECT id FROM admins WHERE email=?").get(email))
     return false;
 
   const pass = hashPassword(password);
-  db.prepare("INSERT INTO admins(id,email,password_hash) VALUES(?,?,?)").run(
-    id(),
-    email,
-    `${pass.salt}:${pass.hash}`,
-  );
+  await db
+    .prepare("INSERT INTO admins(id,email,password_hash) VALUES(?,?,?)")
+    .run(id(), email, `${pass.salt}:${pass.hash}`);
   return true;
 };
 

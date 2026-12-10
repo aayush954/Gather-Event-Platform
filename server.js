@@ -15,7 +15,12 @@ const {
   asJson,
   sha256,
 } = require("./src/security");
-const { uploadPath, saveUpload, safeMediaUrl } = require("./src/uploads");
+const {
+  saveUpload,
+  safeMediaUrl,
+  initializeStorage,
+  readUpload,
+} = require("./src/uploads");
 const {
   sendConfirmationEmail,
   sendVerificationEmail,
@@ -36,15 +41,17 @@ const {
 } = require("./src/auth");
 
 const id = () => crypto.randomUUID();
-const createActionToken = (orgId, purpose, hours) => {
+const createActionToken = async (orgId, purpose, hours) => {
   const token = crypto.randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + hours * 3600000)
     .toISOString()
     .replace("T", " ")
     .slice(0, 19);
-  db.prepare(
-    "INSERT INTO auth_tokens(token_hash,organization_id,purpose,expires_at) VALUES(?,?,?,?)",
-  ).run(sha256(token), orgId, purpose, expiresAt);
+  await db
+    .prepare(
+      "INSERT INTO auth_tokens(token_hash,organization_id,purpose,expires_at) VALUES(?,?,?,?)",
+    )
+    .run(sha256(token), orgId, purpose, expiresAt);
   return token;
 };
 const rateLimit = (req, res, key, limit, windowMs = 15 * 60 * 1000) => {
@@ -60,26 +67,30 @@ const rateLimit = (req, res, key, limit, windowMs = 15 * 60 * 1000) => {
   return true;
 };
 const eventSelect = `SELECT e.*, (SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id) AS registration_count FROM events e`;
-const publicEvent = (row) => {
+const publicEvent = async (row) => {
   if (!row) return null;
   const registrations = Number(row.registration_count || 0);
-  const tickets = asJson(row.tickets_json, []).map((t) => ({
-    ...t,
-    capacity: Number(t.capacity || 0),
-    remaining: Number(t.capacity || 0)
-      ? Math.max(
-          0,
-          Number(t.capacity) -
-            Number(
-              db
-                .prepare(
-                  "SELECT COUNT(*) n FROM registrations WHERE event_id=? AND ticket_name=?",
-                )
-                .get(row.id, t.name).n,
-            ),
-        )
-      : null,
-  }));
+  const tickets = await Promise.all(
+    asJson(row.tickets_json, []).map(async (t) => ({
+      ...t,
+      capacity: Number(t.capacity || 0),
+      remaining: Number(t.capacity || 0)
+        ? Math.max(
+            0,
+            Number(t.capacity) -
+              Number(
+                (
+                  await db
+                    .prepare(
+                      "SELECT COUNT(*) n FROM registrations WHERE event_id=? AND ticket_name=?",
+                    )
+                    .get(row.id, t.name)
+                ).n,
+              ),
+          )
+        : null,
+    })),
+  );
   return {
     id: row.id,
     name: row.name,
@@ -113,7 +124,10 @@ const publicEvent = (row) => {
     tickets,
   };
 };
-bootstrapAdmin(db, id);
+const ready = db
+  .initialize()
+  .then(() => initializeStorage())
+  .then(() => bootstrapAdmin(db, id));
 
 async function handleApi(req, res, url) {
   const route = url.pathname;
@@ -176,7 +190,7 @@ async function handleApi(req, res, url) {
   )
     return;
   if (req.method === "GET" && route === "/api/session") {
-    const u = getSession(db, req);
+    const u = await getSession(db, req);
     return json(res, 200, {
       user: u ? { id: u.id, name: u.name, email: u.email } : null,
     });
@@ -200,7 +214,7 @@ async function handleApi(req, res, url) {
       });
     let logo = "";
     try {
-      logo = safeMediaUrl(db, b.logo);
+      logo = await safeMediaUrl(db, b.logo);
     } catch (error) {
       return json(res, 400, { error: error.message });
     }
@@ -208,29 +222,31 @@ async function handleApi(req, res, url) {
       pass = hashPassword(password);
     try {
       const needsVerification = verificationEnabled();
-      db.prepare(
-        "INSERT INTO organizations(id,name,email,email_verified_at,phone,password_hash,logo,description) VALUES(?,?,?,?,?,?,?,?)",
-      ).run(
-        orgId,
-        name,
-        email,
-        needsVerification
-          ? null
-          : new Date().toISOString().replace("T", " ").slice(0, 19),
-        phone,
-        `${pass.salt}:${pass.hash}`,
-        logo,
-        clean(b.description, 1000),
-      );
+      await db
+        .prepare(
+          "INSERT INTO organizations(id,name,email,email_verified_at,phone,password_hash,logo,description) VALUES(?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          orgId,
+          name,
+          email,
+          needsVerification
+            ? null
+            : new Date().toISOString().replace("T", " ").slice(0, 19),
+          phone,
+          `${pass.salt}:${pass.hash}`,
+          logo,
+          clean(b.description, 1000),
+        );
     } catch (e) {
-      if (String(e.message).includes("UNIQUE"))
+      if (e.code === "23505" || String(e.message).includes("UNIQUE"))
         return json(res, 409, {
           error: "An account with that email already exists.",
         });
       throw e;
     }
     if (verificationEnabled()) {
-      const verifyToken = createActionToken(orgId, "verify_email", 24);
+      const verifyToken = await createActionToken(orgId, "verify_email", 24);
       const emailStatus = await sendVerificationEmail(email, verifyToken);
       return json(res, 201, {
         requiresVerification: true,
@@ -241,7 +257,7 @@ async function handleApi(req, res, url) {
             : "Account created, but the verification email could not be sent. Try resending the verification email after checking mail settings.",
       });
     }
-    const sessionToken = createSession(db, orgId);
+    const sessionToken = await createSession(db, orgId);
     return json(
       res,
       201,
@@ -253,7 +269,7 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && route === "/api/auth/verify-email") {
     const b = await parseBody(req);
     const token = clean(b.token, 128);
-    const tokenRow = db
+    const tokenRow = await db
       .prepare(
         "SELECT * FROM auth_tokens WHERE token_hash=? AND purpose='verify_email' AND consumed_at IS NULL AND expires_at>datetime('now')",
       )
@@ -263,28 +279,29 @@ async function handleApi(req, res, url) {
         error:
           "This verification link is invalid or expired. Request a new one.",
       });
-    db.exec("BEGIN IMMEDIATE");
     try {
-      const updated = db
-        .prepare(
-          "UPDATE auth_tokens SET consumed_at=datetime('now') WHERE token_hash=? AND consumed_at IS NULL",
-        )
-        .run(sha256(token));
-      if (!updated.changes)
-        throw Object.assign(
-          new Error("This verification link was already used."),
-          { status: 400 },
-        );
-      db.prepare(
-        "UPDATE organizations SET email_verified_at=datetime('now') WHERE id=?",
-      ).run(tokenRow.organization_id);
-      db.exec("COMMIT");
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .prepare(
+            "UPDATE auth_tokens SET consumed_at=datetime('now') WHERE token_hash=? AND consumed_at IS NULL",
+          )
+          .run(sha256(token));
+        if (!updated.changes)
+          throw Object.assign(
+            new Error("This verification link was already used."),
+            { status: 400 },
+          );
+        await tx
+          .prepare(
+            "UPDATE organizations SET email_verified_at=datetime('now') WHERE id=?",
+          )
+          .run(tokenRow.organization_id);
+      });
       return json(res, 200, {
         ok: true,
         message: "Email verified. You can now sign in.",
       });
     } catch (error) {
-      db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -297,17 +314,19 @@ async function handleApi(req, res, url) {
     const b = await parseBody(req);
     const email = clean(b.email, 254).toLowerCase();
     const row = safeEmail(email)
-      ? db
+      ? await db
           .prepare(
             "SELECT id,email,email_verified_at FROM organizations WHERE email=? AND active=1",
           )
           .get(email)
       : null;
     if (row && !row.email_verified_at && verificationEnabled()) {
-      db.prepare(
-        "DELETE FROM auth_tokens WHERE organization_id=? AND purpose='verify_email' AND consumed_at IS NULL",
-      ).run(row.id);
-      const token = createActionToken(row.id, "verify_email", 24);
+      await db
+        .prepare(
+          "DELETE FROM auth_tokens WHERE organization_id=? AND purpose='verify_email' AND consumed_at IS NULL",
+        )
+        .run(row.id);
+      const token = await createActionToken(row.id, "verify_email", 24);
       await sendVerificationEmail(row.email, token);
     }
     return json(res, 200, {
@@ -324,17 +343,19 @@ async function handleApi(req, res, url) {
     const b = await parseBody(req);
     const email = clean(b.email, 254).toLowerCase();
     const row = safeEmail(email)
-      ? db
+      ? await db
           .prepare(
             "SELECT id,email FROM organizations WHERE email=? AND active=1",
           )
           .get(email)
       : null;
     if (row && verificationEnabled()) {
-      db.prepare(
-        "DELETE FROM auth_tokens WHERE organization_id=? AND purpose='reset_password' AND consumed_at IS NULL",
-      ).run(row.id);
-      const token = createActionToken(row.id, "reset_password", 1);
+      await db
+        .prepare(
+          "DELETE FROM auth_tokens WHERE organization_id=? AND purpose='reset_password' AND consumed_at IS NULL",
+        )
+        .run(row.id);
+      const token = await createActionToken(row.id, "reset_password", 1);
       await sendPasswordResetEmail(row.email, token);
     }
     return json(res, 200, {
@@ -352,7 +373,7 @@ async function handleApi(req, res, url) {
         error: "Choose a password between 10 and 128 characters.",
       });
     const tokenHash = sha256(token);
-    const tokenRow = db
+    const tokenRow = await db
       .prepare(
         "SELECT * FROM auth_tokens WHERE token_hash=? AND purpose='reset_password' AND consumed_at IS NULL AND expires_at>datetime('now')",
       )
@@ -363,38 +384,38 @@ async function handleApi(req, res, url) {
           "This reset link is invalid or expired. Request another reset email.",
       });
     const pass = hashPassword(password);
-    db.exec("BEGIN IMMEDIATE");
     try {
-      const updated = db
-        .prepare(
-          "UPDATE auth_tokens SET consumed_at=datetime('now') WHERE token_hash=? AND consumed_at IS NULL",
-        )
-        .run(tokenHash);
-      if (!updated.changes)
-        throw Object.assign(new Error("This reset link was already used."), {
-          status: 400,
-        });
-      db.prepare("UPDATE organizations SET password_hash=? WHERE id=?").run(
-        `${pass.salt}:${pass.hash}`,
-        tokenRow.organization_id,
-      );
-      db.prepare("DELETE FROM sessions WHERE organization_id=?").run(
-        tokenRow.organization_id,
-      );
-      db.exec("COMMIT");
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .prepare(
+            "UPDATE auth_tokens SET consumed_at=datetime('now') WHERE token_hash=? AND consumed_at IS NULL",
+          )
+          .run(tokenHash);
+        if (!updated.changes)
+          throw Object.assign(new Error("This reset link was already used."), {
+            status: 400,
+          });
+        await tx
+          .prepare("UPDATE organizations SET password_hash=? WHERE id=?")
+          .run(`${pass.salt}:${pass.hash}`, tokenRow.organization_id);
+        await tx
+          .prepare("DELETE FROM sessions WHERE organization_id=?")
+          .run(tokenRow.organization_id);
+      });
       return json(res, 200, {
         ok: true,
         message: "Password updated. Sign in with your new password.",
       });
     } catch (error) {
-      db.exec("ROLLBACK");
       throw error;
     }
   }
   if (req.method === "POST" && route === "/api/auth/login") {
     const b = await parseBody(req),
       email = clean(b.email, 254).toLowerCase(),
-      row = db.prepare("SELECT * FROM organizations WHERE email=?").get(email);
+      row = await db
+        .prepare("SELECT * FROM organizations WHERE email=?")
+        .get(email);
     if (
       !row ||
       !row.active ||
@@ -406,7 +427,7 @@ async function handleApi(req, res, url) {
         error:
           "Please verify your email before signing in. Use the resend verification option if needed.",
       });
-    const token = createSession(db, row.id);
+    const token = await createSession(db, row.id);
     return json(
       res,
       200,
@@ -418,7 +439,7 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && route === "/api/auth/admin-login") {
     const b = await parseBody(req),
       email = clean(b.email, 254).toLowerCase(),
-      admin = db
+      admin = await db
         .prepare("SELECT * FROM admins WHERE email=? AND active=1")
         .get(email);
     if (
@@ -428,7 +449,7 @@ async function handleApi(req, res, url) {
       return json(res, 401, {
         error: "Administrator email or password is incorrect.",
       });
-    const token = createAdminSession(db, admin.id);
+    const token = await createAdminSession(db, admin.id);
     return json(
       res,
       200,
@@ -438,21 +459,21 @@ async function handleApi(req, res, url) {
     );
   }
   if (req.method === "POST" && route === "/api/auth/logout") {
-    revokeSessions(db, req);
+    await revokeSessions(db, req);
     return json(res, 200, { ok: true }, "application/json; charset=utf-8", {
       "Set-Cookie": cookie("", 0),
     });
   }
   if (route.startsWith("/api/admin/")) {
-    const admin = adminRequired(db, req, res);
+    const admin = await adminRequired(db, req, res);
     if (!admin) return;
     if (req.method === "GET" && route === "/api/admin/overview") {
-      const organizations = db
+      const organizations = await db
         .prepare(
           `SELECT o.id,o.name,o.email,o.active,o.created_at,COUNT(DISTINCT e.id) event_count,COUNT(DISTINCT r.id) registration_count FROM organizations o LEFT JOIN events e ON e.organization_id=o.id LEFT JOIN registrations r ON r.event_id=e.id GROUP BY o.id ORDER BY o.created_at DESC`,
         )
         .all();
-      const events = db
+      const events = await db
         .prepare(
           `SELECT e.id,e.name,e.slug,e.published,e.registrations_open,e.cancelled,e.event_date,o.name organization_name,(SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id) registration_count FROM events e JOIN organizations o ON o.id=e.organization_id ORDER BY e.created_at DESC`,
         )
@@ -471,7 +492,7 @@ async function handleApi(req, res, url) {
       /^\/api\/admin\/organizations\/([\w-]+)\/toggle$/,
     );
     if (organizationAction && req.method === "POST") {
-      const result = db
+      const result = await db
         .prepare(
           "UPDATE organizations SET active=CASE active WHEN 1 THEN 0 ELSE 1 END WHERE id=?",
         )
@@ -482,7 +503,7 @@ async function handleApi(req, res, url) {
     }
     const takedown = route.match(/^\/api\/admin\/events\/([\w-]+)\/takedown$/);
     if (takedown && req.method === "POST") {
-      const result = db
+      const result = await db
         .prepare(
           "UPDATE events SET published=0,registrations_open=0,updated_at=datetime('now') WHERE id=?",
         )
@@ -496,22 +517,24 @@ async function handleApi(req, res, url) {
   const publicUpload = route.match(/^\/api\/public\/([^/]+)\/upload$/);
   if (req.method === "POST" && publicUpload) {
     const slug = decodeURIComponent(publicUpload[1]),
-      event = db
+      event = await db
         .prepare(
           "SELECT id,published,registrations_open,cancelled,event_date,time_zone,registration_start,registration_end,capacity FROM events WHERE slug=?",
         )
         .get(slug);
     const today = dateInTimeZone(event?.time_zone || "UTC");
-    const registered = event
-      ? Number(
-          db
-            .prepare("SELECT COUNT(*) n FROM registrations WHERE event_id=?")
-            .get(event.id).n,
-        )
-      : 0;
+    const registrationCount = event
+      ? await db
+          .prepare("SELECT COUNT(*) n FROM registrations WHERE event_id=?")
+          .get(event.id)
+      : null;
+    const registered = Number(registrationCount?.n || 0);
     const capacity = event
-      ? db.prepare("SELECT capacity FROM events WHERE id=?").get(event.id)
-          .capacity
+      ? (
+          await db
+            .prepare("SELECT capacity FROM events WHERE id=?")
+            .get(event.id)
+        ).capacity
       : 0;
     if (
       !event ||
@@ -525,7 +548,7 @@ async function handleApi(req, res, url) {
     )
       return json(res, 409, { error: "Registration is closed or full." });
     const b = await parseBody(req, 3_000_000);
-    const upload = saveUpload(db, {
+    const upload = await saveUpload(db, {
       data: b.data,
       name: b.name,
       visibility: "private",
@@ -535,10 +558,10 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "GET" && route.startsWith("/api/public/")) {
     const slug = decodeURIComponent(route.slice("/api/public/".length));
-    const e = db.prepare(`${eventSelect} WHERE e.slug=?`).get(slug);
+    const e = await db.prepare(`${eventSelect} WHERE e.slug=?`).get(slug);
     if (!e || !e.published || e.cancelled)
       return json(res, 404, { error: "This event could not be found." });
-    return json(res, 200, publicEvent(e));
+    return json(res, 200, await publicEvent(e));
   }
   if (
     req.method === "POST" &&
@@ -547,200 +570,212 @@ async function handleApi(req, res, url) {
   ) {
     const slug = decodeURIComponent(route.slice("/api/public/".length, -9));
     const b = await parseBody(req);
-    db.exec("BEGIN IMMEDIATE");
     try {
-      const e = db.prepare(`${eventSelect} WHERE e.slug=?`).get(slug);
-      if (!e || !e.published || e.cancelled)
-        throw Object.assign(
-          new Error("This event is not available for registration."),
-          { status: 404 },
-        );
-      const now = dateInTimeZone(e.time_zone || "UTC");
-      if (
-        !e.registrations_open ||
-        e.event_date < now ||
-        (e.registration_start && now < e.registration_start) ||
-        (e.registration_end && now > e.registration_end)
-      )
-        throw Object.assign(
-          new Error("Registration is closed for this event."),
-          { status: 409 },
-        );
-      const fields = asJson(e.form_json, []),
-        values = b.values && typeof b.values === "object" ? b.values : {};
-      if (
-        Object.keys(values).some(
-          (key) => !fields.some((field) => field.id === key),
-        )
-      )
-        throw Object.assign(
-          new Error("The form submission contains unknown fields."),
-          { status: 400 },
-        );
-      for (const f of fields) {
-        const v = values[f.id];
+      const registrationResult = await db.transaction(async (tx) => {
+        await tx.lockEvent(slug);
+        const e = await tx.prepare(`${eventSelect} WHERE e.slug=?`).get(slug);
+        if (!e || !e.published || e.cancelled)
+          throw Object.assign(
+            new Error("This event is not available for registration."),
+            { status: 404 },
+          );
+        const now = dateInTimeZone(e.time_zone || "UTC");
         if (
-          v !== undefined &&
-          v !== null &&
-          !(Array.isArray(v) && f.type === "checkbox") &&
-          typeof v !== "string" &&
-          typeof v !== "number"
-        )
-          throw Object.assign(new Error(`${f.label} has an invalid value.`), {
-            status: 400,
-          });
-        if (Array.isArray(v) && f.type !== "checkbox")
-          throw Object.assign(new Error(`${f.label} has an invalid value.`), {
-            status: 400,
-          });
-        if (f.required && !(Array.isArray(v) ? v.length : clean(v, 2000)))
-          throw Object.assign(new Error(`${f.label} is required.`), {
-            status: 400,
-          });
-        const scalar = Array.isArray(v) ? "" : String(v ?? "");
-        if (
-          v &&
-          (f.type === "email" || /email/i.test(f.label)) &&
-          !safeEmail(scalar)
-        )
-          throw Object.assign(new Error("Enter a valid email address."), {
-            status: 400,
-          });
-        if (
-          v &&
-          (f.type === "phone" || /phone/i.test(f.label)) &&
-          !/^[+()\d .-]{7,25}$/.test(scalar)
-        )
-          throw Object.assign(new Error("Enter a valid phone number."), {
-            status: 400,
-          });
-        if (
-          f.type === "number" &&
-          v !== undefined &&
-          v !== "" &&
-          (!Number.isFinite(Number(v)) ||
-            (f.min !== null && Number(v) < f.min) ||
-            (f.max !== null && Number(v) > f.max))
+          !e.registrations_open ||
+          e.event_date < now ||
+          (e.registration_start && now < e.registration_start) ||
+          (e.registration_end && now > e.registration_end)
         )
           throw Object.assign(
-            new Error(`${f.label} is outside the allowed number range.`),
-            { status: 400 },
+            new Error("Registration is closed for this event."),
+            { status: 409 },
           );
+        const fields = asJson(e.form_json, []),
+          values = b.values && typeof b.values === "object" ? b.values : {};
         if (
-          ["text", "textarea"].includes(f.type) &&
-          v &&
-          ((f.minLength !== null && scalar.length < f.minLength) ||
-            (f.maxLength !== null && scalar.length > f.maxLength))
-        )
-          throw Object.assign(
-            new Error(`${f.label} does not meet the length rules.`),
-            { status: 400 },
-          );
-        if (
-          f.type === "date" &&
-          v &&
-          (!/^\d{4}-\d{2}-\d{2}$/.test(scalar) ||
-            Number.isNaN(Date.parse(`${scalar}T00:00:00Z`)) ||
-            new Date(`${scalar}T00:00:00Z`).toISOString().slice(0, 10) !==
-              scalar)
-        )
-          throw Object.assign(new Error(`${f.label} must be a valid date.`), {
-            status: 400,
-          });
-        if (f.type === "file" && v) {
-          const upload = db
-            .prepare(
-              "SELECT id FROM uploads WHERE id=? AND event_id=? AND visibility='private'",
-            )
-            .get(clean(v, 64), e.id);
-          if (!upload)
-            throw Object.assign(
-              new Error(`Upload for ${f.label} is invalid.`),
-              { status: 400 },
-            );
-        }
-        if (["select", "radio", "checkbox"].includes(f.type) && v) {
-          const choices = Array.isArray(v) ? v : [v];
-          if (choices.some((choice) => !f.options.includes(choice)))
-            throw Object.assign(
-              new Error(`Choose a valid option for ${f.label}.`),
-              { status: 400 },
-            );
-        }
-      }
-      const ticket = asJson(e.tickets_json, []).find(
-        (t) => t.name === clean(b.ticket, 100),
-      );
-      if (!ticket)
-        throw Object.assign(new Error("Choose an available ticket category."), {
-          status: 400,
-        });
-      const total = Number(
-        db
-          .prepare("SELECT COUNT(*) n FROM registrations WHERE event_id=?")
-          .get(e.id).n,
-      );
-      const ticketCount = Number(
-        db
-          .prepare(
-            "SELECT COUNT(*) n FROM registrations WHERE event_id=? AND ticket_name=?",
+          Object.keys(values).some(
+            (key) => !fields.some((field) => field.id === key),
           )
-          .get(e.id, ticket.name).n,
-      );
-      if (
-        (e.capacity && total >= e.capacity) ||
-        (ticket.capacity && ticketCount >= ticket.capacity)
-      )
-        throw Object.assign(
-          new Error("This event or ticket category is full."),
-          { status: 409 },
-        );
-      const emailField =
-        fields.find((f) => f.type === "email") ||
-        fields.find((f) => /email/i.test(f.label));
-      const nameField = fields.find((f) => /name/i.test(f.label));
-      const phoneField = fields.find(
-        (f) => f.type === "phone" || /phone/i.test(f.label),
-      );
-      const email = clean(
-          emailField ? values[emailField.id] : "",
-          254,
-        ).toLowerCase(),
-        name = clean(nameField ? values[nameField.id] : "Participant", 160),
-        phone = clean(phoneField ? values[phoneField.id] : "", 40);
-      if (!email || !safeEmail(email))
-        throw Object.assign(
-          new Error("A valid participant email is required."),
-          { status: 400 },
-        );
-      if (!name)
-        throw Object.assign(new Error("A participant name is required."), {
-          status: 400,
-        });
-      const safeValues = Object.fromEntries(
-        fields.map((f) => {
+        )
+          throw Object.assign(
+            new Error("The form submission contains unknown fields."),
+            { status: 400 },
+          );
+        for (const f of fields) {
           const v = values[f.id];
-          const cleanValue = Array.isArray(v)
-            ? v.slice(0, 20).map((x) => clean(x, 2000))
-            : typeof v === "string" || typeof v === "number"
-              ? clean(v, 2000)
-              : "";
-          return [f.id, cleanValue];
-        }),
-      );
-      const regId = crypto.randomBytes(10).toString("hex").toUpperCase();
-      db.prepare(
-        "INSERT INTO registrations(id,event_id,ticket_name,participant_email,participant_name,participant_phone,fields_json) VALUES(?,?,?,?,?,?,?)",
-      ).run(
-        regId,
-        e.id,
-        ticket.name,
-        email,
-        name,
-        phone,
-        JSON.stringify(safeValues),
-      );
-      db.exec("COMMIT");
+          if (
+            v !== undefined &&
+            v !== null &&
+            !(Array.isArray(v) && f.type === "checkbox") &&
+            typeof v !== "string" &&
+            typeof v !== "number"
+          )
+            throw Object.assign(new Error(`${f.label} has an invalid value.`), {
+              status: 400,
+            });
+          if (Array.isArray(v) && f.type !== "checkbox")
+            throw Object.assign(new Error(`${f.label} has an invalid value.`), {
+              status: 400,
+            });
+          if (f.required && !(Array.isArray(v) ? v.length : clean(v, 2000)))
+            throw Object.assign(new Error(`${f.label} is required.`), {
+              status: 400,
+            });
+          const scalar = Array.isArray(v) ? "" : String(v ?? "");
+          if (
+            v &&
+            (f.type === "email" || /email/i.test(f.label)) &&
+            !safeEmail(scalar)
+          )
+            throw Object.assign(new Error("Enter a valid email address."), {
+              status: 400,
+            });
+          if (
+            v &&
+            (f.type === "phone" || /phone/i.test(f.label)) &&
+            !/^[+()\d .-]{7,25}$/.test(scalar)
+          )
+            throw Object.assign(new Error("Enter a valid phone number."), {
+              status: 400,
+            });
+          if (
+            f.type === "number" &&
+            v !== undefined &&
+            v !== "" &&
+            (!Number.isFinite(Number(v)) ||
+              (f.min !== null && Number(v) < f.min) ||
+              (f.max !== null && Number(v) > f.max))
+          )
+            throw Object.assign(
+              new Error(`${f.label} is outside the allowed number range.`),
+              { status: 400 },
+            );
+          if (
+            ["text", "textarea"].includes(f.type) &&
+            v &&
+            ((f.minLength !== null && scalar.length < f.minLength) ||
+              (f.maxLength !== null && scalar.length > f.maxLength))
+          )
+            throw Object.assign(
+              new Error(`${f.label} does not meet the length rules.`),
+              { status: 400 },
+            );
+          if (
+            f.type === "date" &&
+            v &&
+            (!/^\d{4}-\d{2}-\d{2}$/.test(scalar) ||
+              Number.isNaN(Date.parse(`${scalar}T00:00:00Z`)) ||
+              new Date(`${scalar}T00:00:00Z`).toISOString().slice(0, 10) !==
+                scalar)
+          )
+            throw Object.assign(new Error(`${f.label} must be a valid date.`), {
+              status: 400,
+            });
+          if (f.type === "file" && v) {
+            const upload = await tx
+              .prepare(
+                "SELECT id FROM uploads WHERE id=? AND event_id=? AND visibility='private'",
+              )
+              .get(clean(v, 64), e.id);
+            if (!upload)
+              throw Object.assign(
+                new Error(`Upload for ${f.label} is invalid.`),
+                { status: 400 },
+              );
+          }
+          if (["select", "radio", "checkbox"].includes(f.type) && v) {
+            const choices = Array.isArray(v) ? v : [v];
+            if (choices.some((choice) => !f.options.includes(choice)))
+              throw Object.assign(
+                new Error(`Choose a valid option for ${f.label}.`),
+                { status: 400 },
+              );
+          }
+        }
+        const ticket = asJson(e.tickets_json, []).find(
+          (t) => t.name === clean(b.ticket, 100),
+        );
+        if (!ticket)
+          throw Object.assign(
+            new Error("Choose an available ticket category."),
+            {
+              status: 400,
+            },
+          );
+        const total = Number(
+          (
+            await tx
+              .prepare("SELECT COUNT(*) n FROM registrations WHERE event_id=?")
+              .get(e.id)
+          ).n,
+        );
+        const ticketCount = Number(
+          (
+            await tx
+              .prepare(
+                "SELECT COUNT(*) n FROM registrations WHERE event_id=? AND ticket_name=?",
+              )
+              .get(e.id, ticket.name)
+          ).n,
+        );
+        if (
+          (e.capacity && total >= e.capacity) ||
+          (ticket.capacity && ticketCount >= ticket.capacity)
+        )
+          throw Object.assign(
+            new Error("This event or ticket category is full."),
+            { status: 409 },
+          );
+        const emailField =
+          fields.find((f) => f.type === "email") ||
+          fields.find((f) => /email/i.test(f.label));
+        const nameField = fields.find((f) => /name/i.test(f.label));
+        const phoneField = fields.find(
+          (f) => f.type === "phone" || /phone/i.test(f.label),
+        );
+        const email = clean(
+            emailField ? values[emailField.id] : "",
+            254,
+          ).toLowerCase(),
+          name = clean(nameField ? values[nameField.id] : "Participant", 160),
+          phone = clean(phoneField ? values[phoneField.id] : "", 40);
+        if (!email || !safeEmail(email))
+          throw Object.assign(
+            new Error("A valid participant email is required."),
+            { status: 400 },
+          );
+        if (!name)
+          throw Object.assign(new Error("A participant name is required."), {
+            status: 400,
+          });
+        const safeValues = Object.fromEntries(
+          fields.map((f) => {
+            const v = values[f.id];
+            const cleanValue = Array.isArray(v)
+              ? v.slice(0, 20).map((x) => clean(x, 2000))
+              : typeof v === "string" || typeof v === "number"
+                ? clean(v, 2000)
+                : "";
+            return [f.id, cleanValue];
+          }),
+        );
+        const regId = crypto.randomBytes(10).toString("hex").toUpperCase();
+        await tx
+          .prepare(
+            "INSERT INTO registrations(id,event_id,ticket_name,participant_email,participant_name,participant_phone,fields_json) VALUES(?,?,?,?,?,?,?)",
+          )
+          .run(
+            regId,
+            e.id,
+            ticket.name,
+            email,
+            name,
+            phone,
+            JSON.stringify(safeValues),
+          );
+        return { regId, email, name, e };
+      });
+      const { regId, email, name, e } = registrationResult;
       let emailStatus = email ? "not_configured" : "skipped";
       if (email) {
         try {
@@ -765,25 +800,24 @@ async function handleApi(req, res, url) {
                 : "Your registration is saved. Email delivery is not configured.",
       });
     } catch (err) {
-      db.exec("ROLLBACK");
       return json(res, err.status || 400, {
         error: err.message || "Registration could not be completed.",
       });
     }
   }
-  const user = authRequired(db, req, res);
+  const user = await authRequired(db, req, res);
   if (!user) return;
   if (req.method === "POST" && route === "/api/uploads") {
     const b = await parseBody(req, 3_000_000);
     const eventId = clean(b.eventId, 64) || null;
     if (
       eventId &&
-      !db
+      !(await db
         .prepare("SELECT id FROM events WHERE id=? AND organization_id=?")
-        .get(eventId, user.id)
+        .get(eventId, user.id))
     )
       return json(res, 404, { error: "Event not found." });
-    const upload = saveUpload(db, {
+    const upload = await saveUpload(db, {
       data: b.data,
       name: b.name,
       visibility: "public",
@@ -793,11 +827,11 @@ async function handleApi(req, res, url) {
     });
     return json(res, 201, {
       fileId: upload.fileId,
-      url: `/uploads/${upload.storageName}`,
+      url: upload.url,
     });
   }
   if (req.method === "GET" && route === "/api/dashboard") {
-    const events = db
+    const events = await db
       .prepare(
         `${eventSelect} WHERE e.organization_id=? ORDER BY e.event_date ASC`,
       )
@@ -805,7 +839,7 @@ async function handleApi(req, res, url) {
     const total = events.reduce((s, e) => s + e.registration_count, 0);
     const upcoming = (e) =>
       e.event_date >= dateInTimeZone(e.time_zone || "UTC");
-    const recent = db
+    const recent = await db
       .prepare(
         `SELECT r.id,r.participant_name,r.participant_email,r.participant_phone,r.ticket_name,r.created_at,e.name AS event_name,e.slug FROM registrations r JOIN events e ON e.id=r.event_id WHERE e.organization_id=? ORDER BY r.created_at DESC LIMIT 8`,
       )
@@ -818,13 +852,17 @@ async function handleApi(req, res, url) {
           .length,
         registrations: total,
       },
-      upcoming: events.filter(upcoming).slice(0, 5).map(publicEvent),
-      past: events
-        .filter((e) => !upcoming(e))
-        .slice(0, 5)
-        .map(publicEvent),
+      upcoming: await Promise.all(
+        events.filter(upcoming).slice(0, 5).map(publicEvent),
+      ),
+      past: await Promise.all(
+        events
+          .filter((e) => !upcoming(e))
+          .slice(0, 5)
+          .map(publicEvent),
+      ),
       recent,
-      events: events.map(publicEvent),
+      events: await Promise.all(events.map(publicEvent)),
     });
   }
   if (req.method === "POST" && route === "/api/events") {
@@ -833,23 +871,23 @@ async function handleApi(req, res, url) {
   }
   const eventMatch = route.match(/^\/api\/events\/([\w-]+)$/);
   if (eventMatch && req.method === "GET") {
-    const e = db
+    const e = await db
       .prepare(`${eventSelect} WHERE e.id=? AND e.organization_id=?`)
       .get(eventMatch[1], user.id);
     return e
-      ? json(res, 200, publicEvent(e))
+      ? json(res, 200, await publicEvent(e))
       : json(res, 404, { error: "Event not found." });
   }
   if (eventMatch && req.method === "PUT") {
     const b = await parseBody(req);
-    const e = db
+    const e = await db
       .prepare("SELECT id FROM events WHERE id=? AND organization_id=?")
       .get(eventMatch[1], user.id);
     if (!e) return json(res, 404, { error: "Event not found." });
     return saveEvent(res, user, b, eventMatch[1]);
   }
   if (eventMatch && req.method === "DELETE") {
-    const result = db
+    const result = await db
       .prepare("DELETE FROM events WHERE id=? AND organization_id=?")
       .run(eventMatch[1], user.id);
     return result.changes
@@ -860,7 +898,7 @@ async function handleApi(req, res, url) {
     /^\/api\/events\/([\w-]+)\/(publish|unpublish|close|open|cancel)$/,
   );
   if (eventAction && req.method === "POST") {
-    const e = db
+    const e = await db
       .prepare(
         "SELECT id,cancelled FROM events WHERE id=? AND organization_id=?",
       )
@@ -868,37 +906,47 @@ async function handleApi(req, res, url) {
     if (!e) return json(res, 404, { error: "Event not found." });
     const action = eventAction[2];
     if (action === "publish" && !e.cancelled)
-      db.prepare(
-        "UPDATE events SET published=1,updated_at=datetime('now') WHERE id=?",
-      ).run(e.id);
+      await db
+        .prepare(
+          "UPDATE events SET published=1,updated_at=datetime('now') WHERE id=?",
+        )
+        .run(e.id);
     if (action === "unpublish")
-      db.prepare(
-        "UPDATE events SET published=0,updated_at=datetime('now') WHERE id=?",
-      ).run(e.id);
+      await db
+        .prepare(
+          "UPDATE events SET published=0,updated_at=datetime('now') WHERE id=?",
+        )
+        .run(e.id);
     if (action === "close")
-      db.prepare(
-        "UPDATE events SET registrations_open=0,updated_at=datetime('now') WHERE id=?",
-      ).run(e.id);
+      await db
+        .prepare(
+          "UPDATE events SET registrations_open=0,updated_at=datetime('now') WHERE id=?",
+        )
+        .run(e.id);
     if (action === "open" && !e.cancelled)
-      db.prepare(
-        "UPDATE events SET registrations_open=1,updated_at=datetime('now') WHERE id=?",
-      ).run(e.id);
+      await db
+        .prepare(
+          "UPDATE events SET registrations_open=1,updated_at=datetime('now') WHERE id=?",
+        )
+        .run(e.id);
     if (action === "cancel")
-      db.prepare(
-        "UPDATE events SET cancelled=1,published=0,registrations_open=0,updated_at=datetime('now') WHERE id=?",
-      ).run(e.id);
+      await db
+        .prepare(
+          "UPDATE events SET cancelled=1,published=0,registrations_open=0,updated_at=datetime('now') WHERE id=?",
+        )
+        .run(e.id);
     return json(res, 200, { ok: true });
   }
   const regs = route.match(/^\/api\/events\/([\w-]+)\/registrations$/);
   if (regs && req.method === "GET") {
-    const owned = db
+    const owned = await db
       .prepare("SELECT id FROM events WHERE id=? AND organization_id=?")
       .get(regs[1], user.id);
     if (!owned) return json(res, 404, { error: "Event not found." });
     const q = url.searchParams;
-    let rows = db
+    let rows = await db
       .prepare(
-        `SELECT * FROM registrations WHERE event_id=? AND (?='' OR lower(participant_name||' '||participant_email||' '||participant_phone) LIKE lower(?)) AND (?='' OR ticket_name=?) AND (?='' OR date(created_at)>=date(?)) AND (?='' OR date(created_at)<=date(?)) ORDER BY created_at DESC`,
+        `SELECT * FROM registrations WHERE event_id=? AND (?='' OR lower(participant_name||' '||participant_email||' '||participant_phone) LIKE lower(?)) AND (?='' OR ticket_name=?) AND (?='' OR substr(created_at,1,10)>=?) AND (?='' OR substr(created_at,1,10)<=?) ORDER BY created_at DESC`,
       )
       .all(
         regs[1],
@@ -921,34 +969,35 @@ async function handleApi(req, res, url) {
     /^\/api\/events\/([\w-]+)\/uploads\/([\da-f-]{36})$/i,
   );
   if (download && req.method === "GET") {
-    const file = db
+    const file = await db
       .prepare(
         "SELECT u.* FROM uploads u JOIN events e ON e.id=u.event_id WHERE u.id=? AND u.event_id=? AND e.organization_id=? AND u.visibility='private'",
       )
       .get(download[2], download[1], user.id);
-    if (!file || !fs.existsSync(uploadPath(file.storage_name, "private")))
-      return json(res, 404, { error: "Upload not found." });
-    return send(
-      res,
-      200,
-      fs.readFileSync(uploadPath(file.storage_name, "private")),
-      file.mime_type,
-      {
-        "Content-Disposition": `attachment; filename="${file.original_name.replace(/["\\\\]/g, "_")}"`,
-        "X-Content-Type-Options": "nosniff",
-      },
-    );
+    if (!file) return json(res, 404, { error: "Upload not found." });
+    let uploadBuffer;
+    try {
+      uploadBuffer = await readUpload(file.storage_name, "private");
+    } catch (error) {
+      if (error.status === 404)
+        return json(res, 404, { error: "Upload not found." });
+      throw error;
+    }
+    return send(res, 200, uploadBuffer, file.mime_type, {
+      "Content-Disposition": `attachment; filename="${file.original_name.replace(/["\\\\]/g, "_")}"`,
+      "X-Content-Type-Options": "nosniff",
+    });
   }
   const csv = route.match(/^\/api\/events\/([\w-]+)\/export$/);
   if (csv && req.method === "GET") {
-    const e = db
+    const e = await db
       .prepare("SELECT id,slug FROM events WHERE id=? AND organization_id=?")
       .get(csv[1], user.id);
     if (!e) return json(res, 404, { error: "Event not found." });
     const q = url.searchParams;
-    const rows = db
+    const rows = await db
       .prepare(
-        `SELECT * FROM registrations WHERE event_id=? AND (?='' OR lower(participant_name||' '||participant_email||' '||participant_phone) LIKE lower(?)) AND (?='' OR ticket_name=?) AND (?='' OR date(created_at)>=date(?)) AND (?='' OR date(created_at)<=date(?)) ORDER BY created_at DESC`,
+        `SELECT * FROM registrations WHERE event_id=? AND (?='' OR lower(participant_name||' '||participant_email||' '||participant_phone) LIKE lower(?)) AND (?='' OR ticket_name=?) AND (?='' OR substr(created_at,1,10)>=?) AND (?='' OR substr(created_at,1,10)<=?) ORDER BY created_at DESC`,
       )
       .all(
         e.id,
@@ -997,7 +1046,7 @@ async function handleApi(req, res, url) {
   return json(res, 404, { error: "Route not found." });
 }
 
-function saveEvent(res, user, b, eventId) {
+async function saveEvent(res, user, b, eventId) {
   const name = clean(b.name, 140);
   const eventDate = clean(b.eventDate, 10);
   const timeZone = clean(b.timeZone, 64) || "UTC";
@@ -1193,14 +1242,16 @@ function saveEvent(res, user, b, eventId) {
     logo = "",
     images = [];
   try {
-    banner = safeMediaUrl(db, b.banner, user.id);
-    logo = safeMediaUrl(db, b.logo, user.id);
+    banner = await safeMediaUrl(db, b.banner, user.id);
+    logo = await safeMediaUrl(db, b.logo, user.id);
     images = Array.isArray(b.images)
       ? [
           ...new Set(
-            b.images
-              .map((src) => safeMediaUrl(db, src, user.id))
-              .filter(Boolean),
+            (
+              await Promise.all(
+                b.images.map((src) => safeMediaUrl(db, src, user.id)),
+              )
+            ).filter(Boolean),
           ),
         ].slice(0, 12)
       : [];
@@ -1219,7 +1270,7 @@ function saveEvent(res, user, b, eventId) {
     }
   }
   let slug = makeSlug(b.slug || name);
-  const collision = db
+  const collision = await db
     .prepare("SELECT id FROM events WHERE slug=? AND id<>?")
     .get(slug, eventId || "");
   if (collision) slug += `-${crypto.randomBytes(2).toString("hex")}`;
@@ -1249,15 +1300,19 @@ function saveEvent(res, user, b, eventId) {
     JSON.stringify(tickets),
   ];
   if (eventId) {
-    db.prepare(
-      `UPDATE events SET name=?,slug=?,description=?,category=?,event_date=?,time_zone=?,start_time=?,end_time=?,venue=?,mode=?,organizer=?,contact_email=?,banner=?,logo=?,registration_start=?,registration_end=?,capacity=?,video_url=?,images_json=?,page_json=?,form_json=?,tickets_json=?,updated_at=datetime('now') WHERE organization_id=? AND id=?`,
-    ).run(...data.slice(1), user.id, eventId);
+    await db
+      .prepare(
+        `UPDATE events SET name=?,slug=?,description=?,category=?,event_date=?,time_zone=?,start_time=?,end_time=?,venue=?,mode=?,organizer=?,contact_email=?,banner=?,logo=?,registration_start=?,registration_end=?,capacity=?,video_url=?,images_json=?,page_json=?,form_json=?,tickets_json=?,updated_at=datetime('now') WHERE organization_id=? AND id=?`,
+      )
+      .run(...data.slice(1), user.id, eventId);
     return json(res, 200, { id: eventId, slug });
   }
   const newId = id();
-  db.prepare(
-    `INSERT INTO events(id,organization_id,name,slug,description,category,event_date,time_zone,start_time,end_time,venue,mode,organizer,contact_email,banner,logo,registration_start,registration_end,capacity,video_url,images_json,page_json,form_json,tickets_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  ).run(newId, ...data);
+  await db
+    .prepare(
+      `INSERT INTO events(id,organization_id,name,slug,description,category,event_date,time_zone,start_time,end_time,venue,mode,organizer,contact_email,banner,logo,registration_start,registration_end,capacity,video_url,images_json,page_json,form_json,tickets_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(newId, ...data);
   return json(res, 201, { id: newId, slug });
 }
 
@@ -1279,7 +1334,7 @@ const server = http.createServer(async (req, res) => {
     }
     const ticketMatch = url.pathname.match(/^\/ticket\/([A-F0-9]{20})$/i);
     if (ticketMatch && req.method === "GET") {
-      const registration = db
+      const registration = await db
         .prepare(
           "SELECT r.id,r.participant_name,r.ticket_name,e.name event_name,e.event_date,e.start_time,e.time_zone,e.venue,e.mode,e.slug FROM registrations r JOIN events e ON e.id=r.event_id WHERE r.id=?",
         )
@@ -1325,20 +1380,23 @@ const server = http.createServer(async (req, res) => {
       /^\/uploads\/([A-F0-9-]{36}\.(?:png|jpg|webp|gif))$/i,
     );
     if (publicFile && req.method === "GET") {
-      const file = db
+      const file = await db
         .prepare(
           "SELECT storage_name,mime_type FROM uploads WHERE storage_name=? AND visibility='public'",
         )
         .get(publicFile[1]);
-      if (!file || !fs.existsSync(uploadPath(file.storage_name, "public")))
-        return json(res, 404, { error: "Image not found." });
-      return send(
-        res,
-        200,
-        fs.readFileSync(uploadPath(file.storage_name, "public")),
-        file.mime_type,
-        { "Cache-Control": "public, max-age=86400" },
-      );
+      if (!file) return json(res, 404, { error: "Image not found." });
+      let image;
+      try {
+        image = await readUpload(file.storage_name, "public");
+      } catch (error) {
+        if (error.status === 404)
+          return json(res, 404, { error: "Image not found." });
+        throw error;
+      }
+      return send(res, 200, image, file.mime_type, {
+        "Cache-Control": "public, max-age=86400",
+      });
     }
     const relative =
       url.pathname === "/" ? "index.html" : url.pathname.replace(/^\//, "");
@@ -1367,6 +1425,32 @@ const server = http.createServer(async (req, res) => {
       });
   }
 });
-server.listen(PORT, () =>
-  console.log(`Gather is running at http://localhost:${PORT}`),
-);
+server.handler = async (req, res) => {
+  try {
+    await ready;
+    await new Promise((resolve) => {
+      res.once("finish", resolve);
+      res.once("close", resolve);
+      server.emit("request", req, res);
+    });
+  } catch (error) {
+    console.error(error);
+    if (!res.headersSent)
+      json(res, 500, { error: "The service could not initialize." });
+  }
+};
+
+if (require.main === module) {
+  ready
+    .then(() =>
+      server.listen(PORT, () =>
+        console.log(`Gather is running at http://localhost:${PORT}`),
+      ),
+    )
+    .catch((error) => {
+      console.error("Gather startup failed:", error);
+      process.exitCode = 1;
+    });
+}
+
+module.exports = server;
