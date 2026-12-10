@@ -1,24 +1,26 @@
-const buckets = new Map();
+const crypto = require("node:crypto");
 
-function consumeRateLimit(request, key, { limit, windowMs }) {
-  const now = Date.now();
+function getClientAddress(request) {
   const forwardedIp = process.env.VERCEL
     ? String(request.headers?.["x-real-ip"] || "").trim()
     : "";
-  const ip = forwardedIp || request.socket?.remoteAddress || "unknown";
-  const bucketKey = `${key}:${ip}`;
-  let bucket = buckets.get(bucketKey);
-  if (!bucket || bucket.resetAt <= now)
-    bucket = { count: 0, resetAt: now + windowMs };
-  bucket.count += 1;
-  buckets.set(bucketKey, bucket);
-  if (buckets.size > 5000) {
-    for (const [entry, value] of buckets)
-      if (value.resetAt <= now) buckets.delete(entry);
-  }
-  return bucket.count <= limit
-    ? 0
-    : Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+  return forwardedIp || request.socket?.remoteAddress || "unknown";
 }
 
-module.exports = { consumeRateLimit };
+function hashBucketKey(request, key) {
+  return crypto
+    .createHash("sha256")
+    .update(`${key}\0${getClientAddress(request)}`)
+    .digest("hex");
+}
+
+async function consumeRateLimit(database, request, key, { limit, windowMs }) {
+  const now = Date.now();
+  const bucketKey = hashBucketKey(request, key);
+  const bucket = await database.consumeRateLimit(bucketKey, now, windowMs);
+  return Number(bucket.count) <= limit
+    ? 0
+    : Math.max(1, Math.ceil((Number(bucket.reset_at) - now) / 1000));
+}
+
+module.exports = { consumeRateLimit, hashBucketKey };

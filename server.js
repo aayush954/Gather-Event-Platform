@@ -56,8 +56,8 @@ const createActionToken = async (orgId, purpose, hours) => {
     .run(sha256(token), orgId, purpose, expiresAt);
   return token;
 };
-const rateLimit = (req, res, key, limit, windowMs = 15 * 60 * 1000) => {
-  const retryAfter = consumeRateLimit(req, key, { limit, windowMs });
+const rateLimit = async (req, res, key, limit, windowMs = 15 * 60 * 1000) => {
+  const retryAfter = await consumeRateLimit(db, req, key, { limit, windowMs });
   if (!retryAfter) return false;
   json(
     res,
@@ -154,31 +154,31 @@ async function handleApi(req, res, url) {
   if (
     req.method === "POST" &&
     route === "/api/auth/signup" &&
-    rateLimit(req, res, "signup", 5)
+    (await rateLimit(req, res, "signup", 5))
   )
     return;
   if (
     req.method === "POST" &&
     route === "/api/auth/login" &&
-    rateLimit(req, res, "login", 8)
+    (await rateLimit(req, res, "login", 8))
   )
     return;
   if (
     req.method === "POST" &&
     route === "/api/auth/admin-login" &&
-    rateLimit(req, res, "admin-login", 8)
+    (await rateLimit(req, res, "admin-login", 8))
   )
     return;
   if (
     req.method === "POST" &&
     route === "/api/auth/password-reset-request" &&
-    rateLimit(req, res, "password-reset", 5)
+    (await rateLimit(req, res, "password-reset", 5))
   )
     return;
   if (
     req.method === "POST" &&
     route === "/api/auth/password-reset" &&
-    rateLimit(req, res, "password-reset-submit", 8)
+    (await rateLimit(req, res, "password-reset-submit", 8))
   )
     return;
   if (
@@ -186,27 +186,27 @@ async function handleApi(req, res, url) {
     ["/api/auth/verify-email", "/api/auth/resend-verification"].includes(
       route,
     ) &&
-    rateLimit(req, res, "verify-email", 5)
+    (await rateLimit(req, res, "verify-email", 5))
   )
     return;
   if (
     req.method === "POST" &&
     route === "/api/uploads" &&
-    rateLimit(req, res, "uploads", 30, 60 * 60 * 1000)
+    (await rateLimit(req, res, "uploads", 30, 60 * 60 * 1000))
   )
     return;
   if (
     req.method === "POST" &&
     route.startsWith("/api/public/") &&
     route.endsWith("/register") &&
-    rateLimit(req, res, "public-register", 10)
+    (await rateLimit(req, res, "public-register", 10))
   )
     return;
   if (
     req.method === "POST" &&
     route.startsWith("/api/public/") &&
     route.endsWith("/upload") &&
-    rateLimit(req, res, "public-upload", 20, 60 * 60 * 1000)
+    (await rateLimit(req, res, "public-upload", 20, 60 * 60 * 1000))
   )
     return;
   if (req.method === "GET" && route === "/api/session") {

@@ -98,15 +98,23 @@ const schema = `
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  CREATE TABLE IF NOT EXISTS rate_limits (
+    bucket_key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL,
+    reset_at BIGINT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS registrations_event_idx
     ON registrations(event_id, created_at);
   CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
+  CREATE INDEX IF NOT EXISTS rate_limits_reset_idx ON rate_limits(reset_at);
 `;
 
 const isPostgres = Boolean(process.env.DATABASE_URL);
 let sqlite;
 let pool;
 let initialized = false;
+let lastRateLimitCleanupAt = 0;
 
 function postgresPoolConfig(connectionString) {
   const url = new URL(connectionString);
@@ -229,12 +237,36 @@ const db = {
         ALTER TABLE events ADD COLUMN IF NOT EXISTS video_url TEXT DEFAULT '';
         ALTER TABLE events ADD COLUMN IF NOT EXISTS images_json TEXT NOT NULL DEFAULT '[]';
       `);
+      await pg.exec(`
+        ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE auth_tokens ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE admins ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE admin_sessions ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE events ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE registrations ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE uploads ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;
+
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+            EXECUTE 'REVOKE ALL ON TABLE public.organizations, public.sessions, public.auth_tokens, public.admins, public.admin_sessions, public.events, public.registrations, public.uploads, public.rate_limits FROM anon';
+          END IF;
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+            EXECUTE 'REVOKE ALL ON TABLE public.organizations, public.sessions, public.auth_tokens, public.admins, public.admin_sessions, public.events, public.registrations, public.uploads, public.rate_limits FROM authenticated';
+          END IF;
+        END;
+        $$;
+      `);
     } else {
       const fs = require("node:fs");
       const path = require("node:path");
       fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
       sqlite = new DatabaseSync(DB_PATH);
-      sqlite.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
+      sqlite.exec(
+        "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+      );
       sqlite.exec(schema);
       const columns = (table) =>
         new Set(
@@ -296,6 +328,42 @@ const db = {
       all: (...params) => this.all(sql, params),
       run: (...params) => this.run(sql, params),
     };
+  },
+  async consumeRateLimit(bucketKey, now, windowMs) {
+    const nextReset = now + windowMs;
+    let row;
+    if (isPostgres) {
+      const result = await pool.query(
+        `INSERT INTO rate_limits(bucket_key,count,reset_at)
+         VALUES($1,1,$2)
+         ON CONFLICT(bucket_key) DO UPDATE SET
+           count=CASE WHEN rate_limits.reset_at <= $3 THEN 1 ELSE rate_limits.count + 1 END,
+           reset_at=CASE WHEN rate_limits.reset_at <= $3 THEN EXCLUDED.reset_at ELSE rate_limits.reset_at END
+         RETURNING count,reset_at`,
+        [bucketKey, nextReset, now],
+      );
+      row = result.rows[0];
+    } else {
+      row = sqlite
+        .prepare(
+          `INSERT INTO rate_limits(bucket_key,count,reset_at)
+           VALUES(?,1,?)
+           ON CONFLICT(bucket_key) DO UPDATE SET
+             count=CASE WHEN rate_limits.reset_at <= ? THEN 1 ELSE rate_limits.count + 1 END,
+             reset_at=CASE WHEN rate_limits.reset_at <= ? THEN excluded.reset_at ELSE rate_limits.reset_at END
+           RETURNING count,reset_at`,
+        )
+        .get(bucketKey, nextReset, now, now);
+    }
+
+    if (now - lastRateLimitCleanupAt >= 5 * 60 * 1000) {
+      lastRateLimitCleanupAt = now;
+      if (isPostgres)
+        await pool.query("DELETE FROM rate_limits WHERE reset_at <= $1", [now]);
+      else
+        sqlite.prepare("DELETE FROM rate_limits WHERE reset_at <= ?").run(now);
+    }
+    return row;
   },
   async transaction(callback) {
     if (isPostgres) {

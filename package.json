@@ -4,13 +4,13 @@
   "private": true,
   "description": "A lightweight event management and free registration platform.",
   "engines": {
-    "node": ">=22.13"
+    "node": "24.x"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
     "dev": "node --watch --env-file-if-exists=.env server.js",
-    "check": "node --check server.js && node --check api/index.js && node --check public/app.js && node --check src/auth.js && node --check src/config.js && node --check src/database.js && node --check src/email.js && node --check src/http.js && node --check src/rate-limit.js && node --check src/security.js && node --check src/time.js && node --check src/uploads.js && node --check src/vercel-routing.js && node --check test/platform.test.js && prettier --check server.js api/index.js vercel.json src test public/app.js public/index.html public/styles.css package.json README.md",
-    "format": "prettier --write server.js api/index.js vercel.json src test public/app.js public/styles.css public/index.html package.json README.md",
+    "check": "node --check server.js && node --check api/index.js && node --check public/app.js && node --check src/auth.js && node --check src/config.js && node --check src/database.js && node --check src/email.js && node --check src/http.js && node --check src/rate-limit.js && node --check src/security.js && node --check src/time.js && node --check src/uploads.js && node --check src/vercel-routing.js && node --check test/platform.test.js && prettier --check --end-of-line auto server.js api/index.js vercel.json src test public/app.js public/index.html public/styles.css package.json README.md",
+    "format": "prettier --write --end-of-line auto server.js api/index.js vercel.json src test public/app.js public/styles.css public/index.html package.json README.md",
     "test": "node --test"
   },
   "dependencies": {

@@ -8,9 +8,10 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { after, test } = require("node:test");
 const { restoreVercelRoute } = require("../src/vercel-routing");
 const { postgresPoolConfig } = require("../src/database");
+const vercelConfig = require("../vercel.json");
 
 const root = path.resolve(__dirname, "..");
-let server;
+const servers = [];
 let tempDirectory;
 
 test("Vercel forwarding restores original routes and keeps query parameters", () => {
@@ -24,6 +25,21 @@ test("Vercel forwarding restores original routes and keeps query parameters", ()
   assert.equal(
     restoreVercelRoute("/api/index?token=one"),
     "/api/index?token=one",
+  );
+});
+
+test("Vercel uses static hosting with the API function as its backend", () => {
+  assert.equal(vercelConfig.framework, null);
+  assert.equal(vercelConfig.outputDirectory, "public");
+  assert.ok(vercelConfig.functions["api/index.js"]);
+  assert.equal(
+    vercelConfig.rewrites.find((rule) => rule.source === "/").destination,
+    "/index.html",
+  );
+  assert.equal(
+    vercelConfig.rewrites.find((rule) => rule.source === "/api/:path*")
+      .destination,
+    "/api/index?__vercel_path=/api/:path*",
   );
 });
 
@@ -62,11 +78,14 @@ async function unusedPort() {
 }
 
 async function startServer() {
-  tempDirectory = fs.mkdtempSync(path.join(root, "work", "integration-"));
+  if (!tempDirectory) {
+    fs.mkdirSync(path.join(root, "work"), { recursive: true });
+    tempDirectory = fs.mkdtempSync(path.join(root, "work", "integration-"));
+  }
   const port = await unusedPort();
   const base = `http://127.0.0.1:${port}`;
   let output = "";
-  server = spawn(process.execPath, ["server.js"], {
+  const server = spawn(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env,
@@ -82,6 +101,7 @@ async function startServer() {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  servers.push(server);
   server.stdout.on("data", (chunk) => {
     output += chunk.toString();
   });
@@ -124,9 +144,12 @@ function createClient(base) {
 }
 
 after(async () => {
-  if (server && server.exitCode === null) {
-    server.kill();
-    await once(server, "exit");
+  for (const server of servers) {
+    if (server.exitCode === null) {
+      const exited = once(server, "exit");
+      server.kill();
+      await exited;
+    }
   }
   if (tempDirectory && fs.existsSync(tempDirectory)) {
     fs.rmSync(tempDirectory, { recursive: true, force: true });
@@ -137,6 +160,15 @@ test("organization, public registration, uploads, ticket, admin, and isolation f
   const { base, getOutput } = await startServer();
   const owner = createClient(base);
   const other = createClient(base);
+
+  const shell = await fetch(base);
+  assert.equal(shell.status, 200);
+  assert.match(shell.headers.get("content-type"), /text\/html/);
+  assert.match(await shell.text(), /id="app"/);
+  const guestSession = await owner.request("/api/session", {
+    expectedStatus: 200,
+  });
+  assert.equal(guestSession.data.user, null);
 
   const imageData =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lV8AAAAASUVORK5CYII=";
@@ -586,5 +618,24 @@ test("organization, public registration, uploads, ticket, admin, and isolation f
     expectedStatus: 429,
     body: {},
   });
+  assert.ok(limited.response.headers.get("retry-after"));
+});
+
+test("rate limits persist across separate server processes", async () => {
+  const firstServer = createClient((await startServer()).base);
+  const sendResetRequest = (client, expectedStatus) =>
+    client.request("/api/auth/password-reset-request", {
+      method: "POST",
+      body: { email: "unknown@example.test" },
+      expectedStatus,
+    });
+
+  for (let attempt = 0; attempt < 3; attempt += 1)
+    await sendResetRequest(firstServer, 200);
+
+  const secondServer = createClient((await startServer()).base);
+  await sendResetRequest(secondServer, 200);
+
+  const limited = await sendResetRequest(secondServer, 429);
   assert.ok(limited.response.headers.get("retry-after"));
 });

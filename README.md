@@ -4,24 +4,24 @@ Gather lets organizations create and publish event pages, collect registrations,
 
 ## Feature status
 
-| Requirement                         | Status      | Implementation                                                                                                                                               |
-| ----------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Organization registration and login | Complete    | Passwords hashed with PBKDF2; optional logo URL or file upload at signup; server-side expiring sessions; organization ownership checked on protected routes. |
-| Organization dashboard              | Complete    | Event totals, active events, registrations, upcoming and past events, recent signups.                                                                        |
-| Create and edit events              | Complete    | Event details, dates/times, venue or online mode, contact details, capacity, registration window, categories.                                                |
-| Landing page builder and preview    | Complete    | Editable content and sections, preview, section reorder by drag or buttons, accent and font choices, three templates.                                        |
-| Dynamic registration form           | Complete    | Common/custom fields, required rules, choices and bounds validated in browser and server.                                                                    |
-| Tickets and capacity                | Complete    | Multiple ticket categories and total capacity; transaction-serialized registration prevents concurrent overbooking.                                          |
-| Publish and public registration     | Complete    | Public event page; published/open/date/cancellation/capacity checks; success confirmation.                                                                   |
-| Participant management              | Complete    | Search and filters, answers, per-ticket counts, registration chart, filtered CSV export.                                                                     |
-| Platform admin                      | Complete    | Optional configured admin login, organization activation controls, event takedown.                                                                           |
-| QR tickets                          | Complete    | Downloadable ticket page with a QR code pointing to the registration ticket.                                                                                 |
-| Media uploads                       | Complete    | Validated image uploads for event pages and private participant file uploads; owner-only private downloads.                                                  |
-| Extra media                         | Complete    | Event banner, logo, image gallery, and promotional video URL.                                                                                                |
-| Email and account recovery          | Configured  | Resend registration confirmations, 24-hour single-use email verification, and one-hour single-use password reset links.                                      |
-| Abuse protection                    | Complete    | Per-IP in-memory limits protect sign-in, account recovery, uploads, and public registration, with HTTP 429 and `Retry-After`.                                |
-| Event time zones                    | Complete    | Validated IANA zone controls event-local date windows and public event date display.                                                                         |
-| Accessibility and appearance        | Implemented | Responsive layouts, light/dark system appearance, contrast-aware accent text, keyboard focus, semantic labels, reduced-motion support.                       |
+| Requirement                         | Status      | Implementation                                                                                                                                                 |
+| ----------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Organization registration and login | Complete    | Passwords hashed with PBKDF2; optional logo URL or file upload at signup; server-side expiring sessions; organization ownership checked on protected routes.   |
+| Organization dashboard              | Complete    | Event totals, active events, registrations, upcoming and past events, recent signups.                                                                          |
+| Create and edit events              | Complete    | Event details, dates/times, venue or online mode, contact details, capacity, registration window, categories.                                                  |
+| Landing page builder and preview    | Complete    | Editable content and sections, preview, section reorder by drag or buttons, accent and font choices, three templates.                                          |
+| Dynamic registration form           | Complete    | Common/custom fields, required rules, choices and bounds validated in browser and server.                                                                      |
+| Tickets and capacity                | Complete    | Multiple ticket categories and total capacity; transaction-serialized registration prevents concurrent overbooking.                                            |
+| Publish and public registration     | Complete    | Public event page; published/open/date/cancellation/capacity checks; success confirmation.                                                                     |
+| Participant management              | Complete    | Search and filters, answers, per-ticket counts, registration chart, filtered CSV export.                                                                       |
+| Platform admin                      | Implemented | Admin login, organization activation controls, and event takedown; requires `ADMIN_EMAIL` and `ADMIN_PASSWORD`.                                                |
+| QR tickets                          | Complete    | Downloadable ticket page with a QR code pointing to the registration ticket.                                                                                   |
+| Media uploads                       | Complete    | Validated image uploads for event pages and private participant file uploads; owner-only private downloads.                                                    |
+| Extra media                         | Complete    | Event banner, logo, image gallery, and promotional video URL.                                                                                                  |
+| Email and account recovery          | Implemented | Resend confirmations, 24-hour single-use email verification, and one-hour single-use password reset; requires Resend configuration for delivery.               |
+| Abuse protection                    | Complete    | Atomic database-backed per-IP limits protect sign-in, account recovery, uploads, and registration across server instances; returns HTTP 429 and `Retry-After`. |
+| Event time zones                    | Complete    | Validated IANA zone controls event-local date windows and public event date display.                                                                           |
+| Accessibility and appearance        | Implemented | Responsive layouts, light/dark system appearance, contrast-aware accent text, keyboard focus, semantic labels, reduced-motion support.                         |
 
 No original assignment requirement is intentionally removed. Where a third-party service is optional, the app remains usable without it and reports its status.
 
@@ -29,7 +29,7 @@ No original assignment requirement is intentionally removed. Where a third-party
 
 - **Backend (`Node.js` built-in `http`, `crypto`, `node:sqlite`, `pg`)**: Keeps the server dependency-light and easy to reason about during code walkthroughs while supporting both local execution (`server.js`) and Vercel serverless deployment (`api/index.js`).
 - **Frontend (Vanilla HTML/CSS/JS)**: Zero build step, fast load times, and direct DOM control for the multi-step event wizard, live landing-page preview, drag-and-drop section ordering, and dynamic registration form validation.
-- **Database (SQLite locally, PostgreSQL on Supabase in production)**: Event management has clear relational ownership (`organizations` -> `events` -> `registrations` and `uploads`), requiring foreign-key integrity and transaction-level locking (`BEGIN IMMEDIATE` in SQLite, `SELECT ... FOR UPDATE` in PostgreSQL) to prevent concurrent overbooking. JSON columns (`page_json`, `form_json`, `tickets_json`, `fields_json`) keep custom landing-page sections, dynamic registration fields, and submitted answers flexible without schema churn.
+- **Database (SQLite locally, PostgreSQL on Supabase in production)**: Event management has clear relational ownership (`organizations` -> `events` -> `registrations` and `uploads`), requiring foreign-key integrity and transaction-level locking (`BEGIN IMMEDIATE` in SQLite, `SELECT ... FOR UPDATE` in PostgreSQL) to prevent concurrent overbooking. Supabase enables RLS on every application table and revokes direct `anon`/`authenticated` table access; all event access goes through server-side authorization. JSON columns (`page_json`, `form_json`, `tickets_json`, `fields_json`) keep custom landing-page sections, dynamic registration fields, and submitted answers flexible without schema churn.
 - **Storage & Email (Supabase Storage + Resend)**: Local disk works out of the box for development, while Supabase Storage buckets (`event-public` / `event-private`) and Resend provide durable serverless media storage and transactional emails in production.
 
 ## Project structure
@@ -50,7 +50,7 @@ No original assignment requirement is intentionally removed. Where a third-party
 
 ## Requirements
 
-- Node.js 22.13 or later (Node 24 is the verified runtime; the project uses `node:sqlite`).
+- Node.js 24.x (the project uses `node:sqlite`; this major matches the locally verified runtime and is pinned for Vercel builds).
 - npm, included with Node.js.
 
 ## Run locally
@@ -100,15 +100,15 @@ The example file contains no credentials. Admin bootstrap happens only when both
 The Vercel serverless runtime cannot safely use the local SQLite file or local upload directory as durable shared storage. This project uses PostgreSQL and Supabase Storage when deployed:
 
 1. Create a Supabase project on its free plan. In Project Settings, copy the PostgreSQL connection string (prefer the transaction pooler URL and include SSL parameters) and project URL. Keep the service-role key private.
-2. Import this existing GitHub repository into Vercel and select Node.js 22 or newer.
+2. Import this existing GitHub repository into Vercel. `vercel.json` selects Vercel's `Other` preset so `public/` is served statically and `api/index.js` handles backend requests. The package pins Node.js 24.x, which is the verified runtime.
 3. Configure `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in Vercel's environment settings. The app creates its tables and public/private storage buckets during startup. The database role must be allowed to create/alter tables, and Storage permissions must allow bucket creation.
 4. Configure `PUBLIC_BASE_URL` to the final HTTPS Vercel domain and set `NODE_ENV=production`.
 5. To enable account verification, password recovery, and registration confirmations, set `RESEND_API_KEY` and a verified `EMAIL_FROM` in Vercel. Set these values only in provider dashboards, not in chat or source control.
 6. Redeploy after setting environment variables. Test signup using a real address, follow the verification email, then complete a public event registration and confirm the email.
 
-Vercel serves the app shell from `public/index.html`; API, ticket, and upload rewrites forward the original request path to the serverless handler.
+Vercel serves the app shell from `public/index.html`; API, ticket, and upload rewrites forward the original request path to the serverless handler. The `framework: null` override is intentional: the Node backend auto-detection had selected the browser-only `public/app.js` file as the app entrypoint.
 
-The PostgreSQL schema is initialized by the application on first invocation. `DATABASE_URL` must point to a database the application is authorized to migrate. Private participant files are served only after the organization ownership check. No Supabase project, live Vercel URL, or successful external email delivery is claimed until provider setup is complete and tested.
+The PostgreSQL schema, including the shared rate-limit table, is initialized by the application on first invocation. `DATABASE_URL` must point to a database the application is authorized to migrate. Private participant files are served only after the organization ownership check. Provider setup is not considered verified until a deployed request has successfully initialized PostgreSQL and Supabase Storage and completed a public registration.
 
 ## Routes and user journeys
 
@@ -176,13 +176,17 @@ These credentials exist only while `npm test` is running under temporary environ
 
 ### Skipped
 
-- Live deployment is not configured in the repository, so no deployment URL or live public data is claimed.
+- The current production deployments for commit `94cbc17` return `FUNCTION_INVOCATION_FAILED` on the homepage and session route. The Vercel framework override is corrected in this source tree, but the fix remains unverified until the updated commit is deployed.
 - A demo video was not recorded in this workspace.
 - Real confirmation-email delivery is optional and remains unverified until Resend credentials are supplied.
 
 ### Known issues and limits
 
-- Rate limiting is process-local and is not shared across multiple server instances.
+- Real email delivery remains disabled until `RESEND_API_KEY` and a verified `EMAIL_FROM` sender are configured. The current Vercel projects do not list these variables.
+- Platform admin sign-in remains unavailable until `ADMIN_EMAIL` and `ADMIN_PASSWORD` are configured in the chosen Vercel project.
+- Vercel currently has two production projects for the same repository. `gather-event-platform` lists no environment variables; `gather-event-platform-5mh6` has database and storage variable records, but their secret values and connectivity have not been verified. Both currently return a function error.
+- Supabase connectivity, bucket creation, and PostgreSQL/RLS migrations still need verification after redeployment; secrets must stay in provider settings.
+- Vercel SSO protection currently applies to the default `.vercel.app` aliases, which can block an external hiring reviewer unless an accessible custom domain or reviewer access is arranged.
 - SQLite is for local development and tests. Vercel requires `DATABASE_URL` and Supabase Storage configuration; real PostgreSQL and provider operation remain unverified until configured.
 - Admin password reset is not implemented; rotate the configured bootstrap secret out of band.
 - Responsive layouts are implemented through CSS breakpoints, but no browser viewport or automated accessibility test is included.
@@ -203,7 +207,7 @@ To deploy, create a Supabase project and set `DATABASE_URL`, `SUPABASE_URL`, and
 
 ## Operational notes and limits
 
-- Rate limits live in process memory and assume the documented single server process. For multiple instances, use shared storage. Behind a reverse proxy, protect/normalize forwarded client addresses before adding proxy trust.
+- Rate-limit counters are stored in the configured database using a hash of the route group and client address, so multiple instances share the same limit without storing raw addresses. Expired rows are periodically removed. Behind a reverse proxy, trust only the platform-provided client IP header.
 - Capacity `0` means unlimited. Ticket capacity `0` also means unlimited for that category.
 - Image and participant uploads are capped at 2 MB and checked against allowed image/PDF types. Configure appropriate database and storage backups.
 - SQLite is for local development and tests (`BEGIN IMMEDIATE`). In production on Vercel, the app uses PostgreSQL (`DATABASE_URL`) and Supabase Storage (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`).
