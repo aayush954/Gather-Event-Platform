@@ -1,0 +1,183 @@
+# Gather — Event Management and Registration Platform
+
+Gather lets organizations create and publish event pages, collect registrations, and manage participants. This repository implements the Event Platform Hiring Assignment and adds moderation, QR tickets, uploads, multiple page templates, analytics, and optional email delivery.
+
+## Feature status
+
+| Requirement                         | Status      | Implementation                                                                                                                         |
+| ----------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Organization registration and login | Complete    | Passwords hashed with PBKDF2; server-side expiring sessions; organization ownership checked on protected routes.                       |
+| Organization dashboard              | Complete    | Event totals, active events, registrations, upcoming and past events, recent signups.                                                  |
+| Create and edit events              | Complete    | Event details, dates/times, venue or online mode, contact details, capacity, registration window, categories.                          |
+| Landing page builder and preview    | Complete    | Editable content and sections, preview, section reorder by drag or buttons, accent and font choices, three templates.                  |
+| Dynamic registration form           | Complete    | Common/custom fields, required rules, choices and bounds validated in browser and server.                                              |
+| Tickets and capacity                | Complete    | Multiple ticket categories and total capacity; transaction-serialized registration prevents concurrent overbooking.                    |
+| Publish and public registration     | Complete    | Public event page; published/open/date/cancellation/capacity checks; success confirmation.                                             |
+| Participant management              | Complete    | Search and filters, answers, per-ticket counts, registration chart, filtered CSV export.                                               |
+| Platform admin                      | Complete    | Optional configured admin login, organization activation controls, event takedown.                                                     |
+| QR tickets                          | Complete    | Downloadable ticket page with a QR code pointing to the registration ticket.                                                           |
+| Media uploads                       | Complete    | Validated image uploads for event pages and private participant file uploads; owner-only private downloads.                            |
+| Extra media                         | Complete    | Event banner, logo, image gallery, and promotional video URL.                                                                          |
+| Email and account recovery          | Configured  | Resend registration confirmations, 24-hour single-use email verification, and one-hour single-use password reset links.                |
+| Abuse protection                    | Complete    | Per-IP in-memory limits protect sign-in, account recovery, uploads, and public registration, with HTTP 429 and `Retry-After`.          |
+| Event time zones                    | Complete    | Validated IANA zone controls event-local date windows and public event date display.                                                   |
+| Accessibility and appearance        | Implemented | Responsive layouts, light/dark system appearance, contrast-aware accent text, keyboard focus, semantic labels, reduced-motion support. |
+
+No original assignment requirement is intentionally removed. Where a third-party service is optional, the app remains usable without it and reports its status.
+
+## Project structure
+
+- `server.js` — HTTP routes and request orchestration.
+- `src/config.js` — runtime paths and configuration.
+- `src/database.js` — SQLite schema, indexes, and forward-compatible column migrations.
+- `src/auth.js` — organization/admin sessions and authorization helpers.
+- `src/security.js` — input normalization, passwords, slugs, and token hashing.
+- `src/http.js` — response helpers and bounded JSON parsing.
+- `src/uploads.js` — upload validation, storage, and safe media resolution.
+- `src/email.js` — Resend confirmation, verification, and recovery email delivery.
+- `src/time.js` — IANA time-zone validation and event-local date calculations.
+- `src/rate-limit.js` — per-IP throttling for sensitive and public write routes.
+- `public/` — browser application and styles.
+- `test/platform.test.js` — isolated end-to-end API flow test using temporary database and uploads.
+
+## Requirements
+
+- Node.js 22.13 or later (Node 24 is the verified runtime; the project uses `node:sqlite`).
+- npm, included with Node.js.
+
+## Run locally
+
+PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+npm install
+npm start
+```
+
+Other shells can use `cp .env.example .env` instead of `Copy-Item`. Open [http://localhost:3000](http://localhost:3000), or use the port set in `.env`. To run on the alternate local port 3001 in PowerShell, set both link-related values before starting:
+
+```powershell
+$env:PORT = "3001"
+$env:PUBLIC_BASE_URL = "http://localhost:3001"
+npm start
+```
+
+`npm run dev` starts with automatic restart during development. The database and upload directories are created on first run. Create an organization account through the app; there are no seeded organization accounts or invented demo credentials.
+
+## Configuration
+
+| Variable          | Default                 | Purpose                                                                                                   |
+| ----------------- | ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `PORT`            | `3000`                  | Local HTTP port.                                                                                          |
+| `PUBLIC_BASE_URL` | `http://localhost:3000` | Origin used when creating verification and password-reset links; set the real HTTPS origin in production. |
+| `DB_PATH`         | `./data/events.sqlite`  | SQLite database path. Relative paths resolve from the project directory.                                  |
+| `UPLOAD_DIR`      | `./uploads`             | Persistent media and participant-file storage.                                                            |
+| `NODE_ENV`        | `development`           | Set to `production` behind HTTPS to enable Secure session cookies.                                        |
+| `ADMIN_EMAIL`     | unset                   | Optional platform administrator account email.                                                            |
+| `ADMIN_PASSWORD`  | unset                   | Optional platform administrator password; use at least 14 characters and keep it secret in local `.env`.  |
+| `RESEND_API_KEY`  | unset                   | Optional Resend API key for confirmation email.                                                           |
+| `EMAIL_FROM`      | unset                   | Verified Resend sender address, required with the API key.                                                |
+| `EMAIL_DELIVERY`  | unset                   | Set to `console` only during local development to print test links; never enable in production.           |
+
+The example file contains no credentials. Admin bootstrap happens only when both admin settings are supplied. With Resend configured, new organization accounts require email verification before sign-in; links expire after 24 hours and are single-use. Password-reset links expire after one hour, are single-use, and revoke existing sessions. Recovery uses a generic response so callers cannot check whether an email is registered. Without email settings, signup remains available and new accounts are marked verified; recovery and verification resend report that email is unavailable. Registration confirmation status is reported truthfully.
+
+## Routes and user journeys
+
+- `/` — organization sign-up/sign-in, then dashboard.
+- `/event/<slug>` — published event page and registration form.
+- `/ticket/<registration-id>` — QR ticket view; `?download=1` downloads it as an HTML ticket page.
+- `/admin` — optional platform administration.
+- `/api/auth/*` — organization and administrator authentication.
+- `/api/dashboard`, `/api/events/*`, `/api/uploads` — organization-scoped event, participant, export, and upload operations.
+- `/api/public/<slug>/*` — public event details, participant upload, and registration.
+- `/api/admin/*` — administrator-only overview and moderation.
+
+All owner data access is scoped by the authenticated organization. Public signup is the only unauthenticated registration write and checks event publication, registration state and dates, cancellation, ticket choice, field rules, and remaining capacity on the server. Participant uploads are private and downloaded only after event ownership is verified.
+
+## Data model
+
+```mermaid
+erDiagram
+  ORGANIZATIONS ||--o{ EVENTS : owns
+  ORGANIZATIONS ||--o{ SESSIONS : authenticates
+  ORGANIZATIONS ||--o{ AUTH_TOKENS : verifies
+  ORGANIZATIONS ||--o{ UPLOADS : owns
+  ADMINS ||--o{ ADMIN_SESSIONS : authenticates
+  EVENTS ||--o{ REGISTRATIONS : receives
+  EVENTS ||--o{ UPLOADS : stores
+  ORGANIZATIONS { text id PK; text email UK; text email_verified_at; text password_hash; integer active }
+  SESSIONS { text token_hash PK; text organization_id FK; text expires_at }
+  AUTH_TOKENS { text token_hash PK; text organization_id FK; text purpose; text expires_at; text consumed_at }
+  ADMINS { text id PK; text email UK; text password_hash; integer active }
+  ADMIN_SESSIONS { text token_hash PK; text admin_id FK; text expires_at }
+  EVENTS { text id PK; text organization_id FK; text slug UK; text event_date; text time_zone; integer capacity; integer cancelled; text images_json; text page_json; text form_json; text tickets_json }
+  REGISTRATIONS { text id PK; text event_id FK; text ticket_name; text participant_email; text fields_json; text created_at }
+  UPLOADS { text id PK; text event_id FK; text organization_id FK; text visibility; text storage_name UK; text mime_type }
+```
+
+SQLite foreign keys cascade event deletion to registration and upload metadata. Uploaded files are stored under `UPLOAD_DIR`; use persistent storage and backups for real deployments. JSON columns hold configurable page sections, form definitions, ticket categories, gallery references, and submitted answers.
+
+## Checks
+
+- `npm run check` — JavaScript syntax and formatting checks.
+- `npm test` — starts an isolated local server and verifies verification/reset email flows, single-use tokens, time zones, organization isolation, uploads, publication, form validation, concurrent capacity enforcement, QR tickets, exports/private files, and admin moderation.
+- `npm run format` — formats project source and documentation.
+
+## Test credentials
+
+The application does not seed organization accounts or invent production credentials. The isolated integration suite creates these temporary accounts and never writes to the normal database:
+
+| Purpose                | Email                | Password                             |
+| ---------------------- | -------------------- | ------------------------------------ |
+| Organization owner     | `owner@example.test` | `a sufficiently long password`       |
+| Second organization    | `other@example.test` | `another sufficiently long password` |
+| Platform administrator | `admin@example.test` | `test-admin-password-at-least-14`    |
+
+These credentials exist only while `npm test` is running under temporary environment variables and database paths. They are test fixtures, not accounts for a live deployment.
+
+## Completed, skipped, and known issues
+
+### Completed
+
+- Organization signup, login, logout, verification, password recovery, and PBKDF2 password hashing.
+- Organization-scoped events, registrations, exports, private uploads, and public registration.
+- Event wizard, landing-page templates and sections, media, dynamic forms, ticket categories, and publication.
+- Participant search/filter/export, seven-day registration chart, QR tickets, and platform administration.
+- Server-side capacity transaction, public eligibility checks, CSV formula-character neutralization, and private file ownership.
+
+### Skipped
+
+- Live deployment is not configured in the repository, so no deployment URL or live public data is claimed.
+- A demo video was not recorded in this workspace.
+- Real confirmation-email delivery is optional and remains unverified until Resend credentials are supplied.
+
+### Known issues and limits
+
+- Rate limiting is process-local and is not shared across multiple server instances.
+- SQLite requires a persistent local disk and one server process in the documented deployment model.
+- Admin password reset is not implemented; rotate the configured bootstrap secret out of band.
+- Responsive layouts are implemented through CSS breakpoints, but no browser viewport or automated accessibility test is included.
+- QR tickets identify a registration by ID; the public ticket route is not a cryptographically authenticated check-in system.
+
+## Assumptions
+
+- A capacity of `0` means unlimited for an event or ticket category.
+- Event registration windows and public date display use the event's configured IANA time zone.
+- SQLite JSON columns are used for configurable page sections, form definitions, ticket categories, gallery images, and submitted answers.
+- No payment is required because all registrations are free.
+- Resend is optional. Without it, the app reports email delivery honestly as not configured or uses console previews only in development tests.
+- Public/private upload files are stored locally under `UPLOAD_DIR`; production deployments require persistent disk or a future managed-storage integration.
+
+## External configuration required
+
+To verify real email delivery, set `RESEND_API_KEY` and a verified `EMAIL_FROM` sender in production, then set `PUBLIC_BASE_URL` to the HTTPS origin. To provide a real platform administrator, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the deployment environment. No credentials should be committed to source control.
+
+## Operational notes and limits
+
+- Rate limits live in process memory and assume the documented single server process. For multiple instances, use shared storage. Behind a reverse proxy, protect/normalize forwarded client addresses before adding proxy trust.
+- Capacity `0` means unlimited. Ticket capacity `0` also means unlimited for that category.
+- Image and participant uploads are capped at 2 MB and checked against allowed image/PDF types. Configure persistent disk space and appropriate backups.
+- This is a single-process SQLite app. Keep one server instance and persistent local disk. For multi-instance hosting, move to a shared managed database and storage service.
+- Admin account creation is configurable at startup. Admin-specific password reset is not implemented; platform owners rotate the configured admin secret out of band.
+- Do not expose the local development server directly to the public internet. Use HTTPS and production secrets when deploying.
